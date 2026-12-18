@@ -32,6 +32,9 @@ type doctorOptions struct {
 	FindClaude   func() (string, error)
 	// FetchModelIDs calls ListAvailableModels with a token as it is on disk.
 	FetchModelIDs func(cfg *config.Config, accessToken, profileArn string) ([]string, error)
+	// FetchProfiles calls ListAvailableProfiles (read-only) for an IdC token
+	// that has no profile ARN saved.
+	FetchProfiles func(accessToken string) ([]kiroProfile, error)
 }
 
 // doctorCatalogTimeout bounds the catalogue call so a diagnostic never hangs
@@ -45,6 +48,7 @@ func defaultDoctorOptions() doctorOptions {
 		HealthClient:  &http.Client{Timeout: 2 * time.Second},
 		FindClaude:    findClaudeBinary,
 		FetchModelIDs: fetchModelIDsForDoctor,
+		FetchProfiles: fetchProfilesFromAPI,
 	}
 }
 
@@ -107,6 +111,9 @@ func collectDoctorReport(opts doctorOptions) diagnostics.Report {
 		return renewed, renewedFacts
 	}
 	check, facts := tokenCheck(profile.Active(), "Kiro token", false)
+	if !opts.Offline && facts.Usable && facts.AuthMethod == "IdC" && facts.ProfileArn == "" && opts.FetchProfiles != nil {
+		check.Detail += "; " + doctorProfilesResult(opts, facts)
+	}
 	add(check)
 	for _, name := range cfg.Auth.FallbackProfiles {
 		if name == profile.Active() {
@@ -135,9 +142,47 @@ func doctorCatalogCheck(opts doctorOptions, cfg *config.Config, facts diagnostic
 	}
 	ids, err := opts.FetchModelIDs(cfg, facts.AccessToken, facts.ProfileArn)
 	if err != nil {
-		err = errors.New(redact(err.Error(), facts.AccessToken, facts.ProfileArn))
+		err = explainCatalogError(err, facts)
 	}
 	return diagnostics.CatalogCheck("", ids, err)
+}
+
+// explainCatalogError turns a ListAvailableModels failure into the shared
+// explanation when it is one of the known IdC identity answers. Any other
+// error keeps the secrets redacted, as before. The explanation names the
+// profile ARN on purpose: it is what the user has to compare with the
+// subscription an admin assigned.
+func explainCatalogError(err error, facts diagnostics.TokenFacts) error {
+	var statusErr *models.StatusError
+	if errors.As(err, &statusErr) {
+		ctx := diagnostics.KiroContext{AuthMethod: facts.AuthMethod, ProfileArn: facts.ProfileArn, TokenValid: facts.Usable}
+		raw := fmt.Sprintf("status %d: %s", statusErr.Status, statusErr.Body)
+		if msg := diagnostics.TranslateKiroError(ctx, statusErr.Status, statusErr.Body); msg != raw {
+			return errors.New(redact(msg, facts.AccessToken))
+		}
+	}
+	return errors.New(redact(err.Error(), facts.AccessToken, facts.ProfileArn))
+}
+
+// doctorProfilesResult asks ListAvailableProfiles why an IdC token has no
+// profile and says what came back.
+func doctorProfilesResult(opts doctorOptions, facts diagnostics.TokenFacts) string {
+	profiles, err := opts.FetchProfiles(facts.AccessToken)
+	if err != nil {
+		var httpErr *profilesHTTPError
+		if errors.As(err, &httpErr) {
+			return "ListAvailableProfiles: " + diagnostics.DiscoveryFailedNotice(httpErr.Status, httpErr.Body, nil)
+		}
+		return "ListAvailableProfiles: " + diagnostics.DiscoveryFailedNotice(0, "", errors.New(redact(err.Error(), facts.AccessToken)))
+	}
+	if len(profiles) == 0 {
+		return "ListAvailableProfiles: empty list, so this identity has no Kiro profile assigned"
+	}
+	names := make([]string, 0, len(profiles))
+	for _, p := range profiles {
+		names = append(names, p.ProfileName)
+	}
+	return fmt.Sprintf("ListAvailableProfiles: %d profile(s) (%s)", len(profiles), strings.Join(names, ", "))
 }
 
 // redact removes secrets an error message could carry (the request URL holds

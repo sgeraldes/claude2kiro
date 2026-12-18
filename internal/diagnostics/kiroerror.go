@@ -15,6 +15,10 @@ import (
 // loginFix is the action every no-profile message ends with.
 const loginFix = "Check in the browser that you signed in with your own account (sign out of the portal if it is another one), or ask an admin to assign the Kiro subscription. Then run `claude2kiro logout && claude2kiro login`."
 
+// NoSavedProfileHint is what doctor adds to an IdC token that has no profile
+// ARN saved.
+const NoSavedProfileHint = "no Kiro profile is saved for this IdC identity: it has no Kiro subscription or discovery failed; `claude2kiro refresh` retries the discovery, and after fixing the account run `claude2kiro logout && claude2kiro login`"
+
 // rawAnswerLimit bounds the part of a Kiro response body quoted in a message.
 const rawAnswerLimit = 200
 

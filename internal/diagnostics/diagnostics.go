@@ -87,6 +87,7 @@ type tokenFields struct {
 	Provider     string `json:"provider"`
 	Region       string `json:"region"`
 	ProfileArn   string `json:"profileArn"`
+	StartUrl     string `json:"startUrl"`
 }
 
 // TokenFacts is what a token check learned, for callers that need more than
@@ -95,6 +96,8 @@ type TokenFacts struct {
 	Usable      bool // access token present and not expired
 	AccessToken string
 	ProfileArn  string
+	AuthMethod  string
+	StartUrl    string
 }
 
 // TokenCheck reports on a Kiro token file. data and readErr are the result of
@@ -140,7 +143,11 @@ func TokenCheck(id, label string, data []byte, readErr error, missing bool, now 
 	parts = append(parts, "profile ARN "+presence(t.ProfileArn), "refresh token "+presence(t.RefreshToken))
 
 	c.Severity = SeverityOK
-	facts := TokenFacts{Usable: true, AccessToken: t.AccessToken, ProfileArn: t.ProfileArn}
+	facts := TokenFacts{Usable: true, AccessToken: t.AccessToken, ProfileArn: t.ProfileArn, AuthMethod: t.AuthMethod, StartUrl: t.StartUrl}
+	if t.AuthMethod == "IdC" && t.ProfileArn == "" {
+		c.Severity = SeverityWarn
+		parts = append(parts, NoSavedProfileHint)
+	}
 	switch expiresAt, err := time.Parse(time.RFC3339, t.ExpiresAt); {
 	case t.ExpiresAt == "":
 		c.Severity = SeverityWarn
