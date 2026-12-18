@@ -49,7 +49,7 @@ func TranslateKiroError(ctx KiroContext, status int, body string) string {
 	case idc && ctx.ProfileArn != "" && ctx.TokenValid && status == 403 && strings.Contains(lower, "invalid token"):
 		// The profile ARN is deliberately not named: it holds the AWS account
 		// id, and these messages reach logs, the credits endpoint and bug
-		// reports. `claude2kiro status` shows what is saved.
+		// reports. The saved ARN is in the token file.
 		return "This identity has no access to the saved Kiro profile: the Kiro subscription is missing or you signed in with another account. " +
 			loginFix + " (Kiro answered: " + raw + ")"
 	}
