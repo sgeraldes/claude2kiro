@@ -6701,23 +6701,9 @@ func loginIdC(provider, startUrl, region string) {
 			os.Exit(1)
 		}
 
-		// Find the Kiro profile of this identity now, while the access token is
-		// fresh, so a missing subscription is reported at login and not as a
-		// 400 on the first request. The token is saved either way.
-		profileNotice := discoverProfileAtLogin(token)
-
-		// Save token to file
-		if err := saveToken(token); err != nil {
-			fmt.Printf("Failed to save token: %v\n", err)
+		if err := finishIdCLogin(token, provider, region); err != nil {
+			fmt.Println(err)
 			os.Exit(1)
-		}
-
-		fmt.Println("\n✓ Login successful!")
-		fmt.Printf("Provider: %s\n", provider)
-		fmt.Printf("Region: %s\n", region)
-		fmt.Printf("Token expires at: %s\n", token.ExpiresAt)
-		if profileNotice != "" {
-			fmt.Printf("\nWarning: %s\n", profileNotice)
 		}
 		fmt.Println("\nYou can now run 'claude2kiro server' to start the proxy.")
 
@@ -6731,6 +6717,26 @@ func loginIdC(provider, startUrl, region string) {
 		fmt.Println("Authentication timed out. Please try again.")
 		os.Exit(1)
 	}
+}
+
+// finishIdCLogin completes an IdC login: it finds the Kiro profile of the
+// identity now, while the access token is fresh, so a missing subscription is
+// reported at login and not as a 400 on the first request. The token is saved
+// either way, so an admin can assign the subscription and the user only
+// refreshes.
+func finishIdCLogin(token *TokenData, provider, region string) error {
+	profileNotice := discoverProfileAtLogin(token)
+	if err := saveToken(token); err != nil {
+		return fmt.Errorf("Failed to save token: %v", err)
+	}
+	fmt.Println("\n✓ Login successful!")
+	fmt.Printf("Provider: %s\n", provider)
+	fmt.Printf("Region: %s\n", region)
+	fmt.Printf("Token expires at: %s\n", token.ExpiresAt)
+	if profileNotice != "" {
+		fmt.Printf("\nWarning: %s\n", profileNotice)
+	}
+	return nil
 }
 
 // discoverProfileAtLogin runs profile discovery for a token just issued by an
@@ -6889,7 +6895,8 @@ func readToken() {
 // refreshToken is the `refresh` command: the same writer the proxy uses,
 // so the file lock, the credential check and the cache all see it.
 func refreshToken() {
-	if err := renewToken(true); err != nil {
+	_, _, discovery, err := renewTokenDiscovering(true, nil)
+	if err != nil {
 		fmt.Printf("Token refresh failed: %v\n", err)
 		os.Exit(1)
 	}
@@ -6906,9 +6913,10 @@ func refreshToken() {
 	}
 	fmt.Println("Token refreshed successfully")
 	fmt.Printf("New Access Token: %s...\n", tokenPreview)
-	// The refresh tried to discover a missing profile; say why it is still missing.
-	if newToken.AuthMethod == "IdC" && newToken.ProfileArn == "" {
-		if notice := discoverProfile(newToken, time.Now()).Notice(newToken.StartUrl); notice != "" {
+	// The refresh tried to discover a missing profile; say why it is still
+	// missing, from the answer it already got.
+	if discovery != nil {
+		if notice := discovery.Notice(newToken.StartUrl); notice != "" {
 			fmt.Printf("Warning: %s\n", notice)
 		}
 	}
@@ -7073,6 +7081,15 @@ func renewToken(force bool) error {
 // the token the provider issued (what the file holds unless a later login
 // took it over).
 func renewTokenPast(force bool, rejected *TokenData) (renewed TokenData, adopted bool, err error) {
+	renewed, adopted, _, err = renewTokenDiscovering(force, rejected)
+	return renewed, adopted, err
+}
+
+// renewTokenDiscovering is renewTokenPast that also returns the profile
+// discovery it ran, nil when it ran none (the token already had a profile, is
+// not IdC, or nothing was renewed). The `refresh` command reports from it
+// instead of asking Kiro a second time.
+func renewTokenDiscovering(force bool, rejected *TokenData) (renewed TokenData, adopted bool, discovery *profileDiscovery, err error) {
 	tokenRefreshMutex.Lock()
 	defer tokenRefreshMutex.Unlock()
 
@@ -7084,7 +7101,7 @@ func renewTokenPast(force bool, rejected *TokenData) (renewed TokenData, adopted
 	identityName := profile.Active()
 	tokenPath := tokenFilePathFor(identityName)
 	if tokenPath == "" {
-		return TokenData{}, false, fmt.Errorf("failed to get user home directory")
+		return TokenData{}, false, nil, fmt.Errorf("failed to get user home directory")
 	}
 
 	// The lock is held from the read through the write, HTTP call included:
@@ -7093,19 +7110,20 @@ func renewTokenPast(force bool, rejected *TokenData) (renewed TokenData, adopted
 	// login or a logout in another process waits for the write.
 	unlock, err := tokenfile.Lock(tokenPath)
 	if err != nil {
-		return TokenData{}, false, err
+		return TokenData{}, false, nil, err
 	}
 	newToken, adopted, err := renewTokenLocked(tokenPath, force, rejected)
 	unlock()
 	if err != nil || adopted || newToken.AccessToken == "" {
-		return newToken, adopted, err
+		return newToken, adopted, nil, err
 	}
 
 	// An IdC token that never had its profileArn resolved (a reserve refreshed
 	// straight from a stale login) gets it now, with the bearer that works.
 	var arn string
 	if newToken.AuthMethod == "IdC" && newToken.ProfileArn == "" {
-		arn = discoverProfile(newToken, time.Now()).Arn
+		d := discoverProfile(newToken, time.Now())
+		discovery, arn = &d, d.Arn
 	}
 	// The discovery call ran outside the lock. The ARN is merged and the
 	// result published only if the file still holds this refresh's
@@ -7113,13 +7131,13 @@ func renewTokenPast(force bool, rejected *TokenData) (renewed TokenData, adopted
 	// another process, owns the file now and nothing of this refresh is
 	// published; the cache stays empty until the next read.
 	if _, ok := publishFromFile(identityName, tokenPath, newToken, arn); !ok {
-		return newToken, false, nil
+		return newToken, false, discovery, nil
 	}
 
 	// No output here: the TUI calls this while it owns the terminal, and a
 	// line written to stdout lands on top of its screen. The `refresh`
 	// command reports success itself.
-	return newToken, false, nil
+	return newToken, false, discovery, nil
 }
 
 // renewTokenLocked reads, renews and writes the token file for a caller that
