@@ -104,3 +104,18 @@ func TestDiscoverProfileSingleProfileIsFound(t *testing.T) {
 		t.Fatalf("found: %+v notice %q", d, d.Notice(""))
 	}
 }
+
+func TestDiscoverProfileAtLoginSetsTheArnOrReturnsTheNotice(t *testing.T) {
+	profilesServer(t, 200, `{"profiles":[{"arn":"arn:aws:codewhisperer:us-east-1:111:profile/A","profileName":"alpha"}]}`)
+	tok := liveIdCToken()
+	if notice := discoverProfileAtLogin(&tok); notice != "" || tok.ProfileArn != "arn:aws:codewhisperer:us-east-1:111:profile/A" {
+		t.Fatalf("found: notice %q arn %q", notice, tok.ProfileArn)
+	}
+
+	profilesServer(t, 200, `{"profiles":[]}`)
+	tok = liveIdCToken()
+	notice := discoverProfileAtLogin(&tok)
+	if tok.ProfileArn != "" || !strings.Contains(notice, "https://d5.awsapps.com/start") || !strings.Contains(notice, "no Kiro profile assigned") {
+		t.Fatalf("no profile: notice %q arn %q", notice, tok.ProfileArn)
+	}
+}

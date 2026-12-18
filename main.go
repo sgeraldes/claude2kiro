@@ -6702,6 +6702,11 @@ func loginIdC(provider, startUrl, region string) {
 			os.Exit(1)
 		}
 
+		// Find the Kiro profile of this identity now, while the access token is
+		// fresh, so a missing subscription is reported at login and not as a
+		// 400 on the first request. The token is saved either way.
+		profileNotice := discoverProfileAtLogin(token)
+
 		// Save token to file
 		if err := saveToken(token); err != nil {
 			fmt.Printf("Failed to save token: %v\n", err)
@@ -6712,6 +6717,9 @@ func loginIdC(provider, startUrl, region string) {
 		fmt.Printf("Provider: %s\n", provider)
 		fmt.Printf("Region: %s\n", region)
 		fmt.Printf("Token expires at: %s\n", token.ExpiresAt)
+		if profileNotice != "" {
+			fmt.Printf("\nWarning: %s\n", profileNotice)
+		}
 		fmt.Println("\nYou can now run 'claude2kiro server' to start the proxy.")
 
 	case err := <-errChan:
@@ -6724,6 +6732,17 @@ func loginIdC(provider, startUrl, region string) {
 		fmt.Println("Authentication timed out. Please try again.")
 		os.Exit(1)
 	}
+}
+
+// discoverProfileAtLogin runs profile discovery for a token just issued by an
+// IdC login. It sets token.ProfileArn when a profile is found and returns the
+// notice to show the user, "" when there is nothing to report.
+func discoverProfileAtLogin(token *TokenData) string {
+	d := discoverProfile(*token, time.Now())
+	if d.Arn != "" {
+		token.ProfileArn = d.Arn
+	}
+	return d.Notice(token.StartUrl)
 }
 
 // exchangeCodeForTokensIdC exchanges auth code for tokens via SSO OIDC
@@ -6886,7 +6905,14 @@ func refreshToken() {
 	if len(tokenPreview) > 20 {
 		tokenPreview = tokenPreview[:20]
 	}
+	fmt.Println("Token refreshed successfully")
 	fmt.Printf("New Access Token: %s...\n", tokenPreview)
+	// The refresh tried to discover a missing profile; say why it is still missing.
+	if newToken.AuthMethod == "IdC" && newToken.ProfileArn == "" {
+		if notice := discoverProfile(newToken, time.Now()).Notice(newToken.StartUrl); notice != "" {
+			fmt.Printf("Warning: %s\n", notice)
+		}
+	}
 }
 
 // refreshTokenIdC refreshes token using AWS SSO OIDC
@@ -7091,7 +7117,9 @@ func renewTokenPast(force bool, rejected *TokenData) (renewed TokenData, adopted
 		return newToken, false, nil
 	}
 
-	fmt.Println("Token refreshed successfully")
+	// No output here: the TUI calls this while it owns the terminal, and a
+	// line written to stdout lands on top of its screen. The `refresh`
+	// command reports success itself.
 	return newToken, false, nil
 }
 
