@@ -43,6 +43,7 @@ import (
 	creditshist "github.com/sgeraldes/claude2kiro/internal/credits"
 	webdash "github.com/sgeraldes/claude2kiro/internal/dashboard"
 	"github.com/sgeraldes/claude2kiro/internal/debug"
+	"github.com/sgeraldes/claude2kiro/internal/diagnostics"
 	"github.com/sgeraldes/claude2kiro/internal/kiroide"
 	"github.com/sgeraldes/claude2kiro/internal/models"
 
@@ -2088,16 +2089,29 @@ type kiroProfile struct {
 	} `json:"identityDetails"`
 }
 
-// fetchProfilesFromAPI calls ListAvailableProfiles and returns the profiles.
-func fetchProfilesFromAPI(accessToken string) []kiroProfile {
+// profilesHTTPError is a ListAvailableProfiles answer other than 200.
+type profilesHTTPError struct {
+	Status int
+	Body   string
+}
+
+func (e *profilesHTTPError) Error() string {
+	return fmt.Sprintf("ListAvailableProfiles status %d: %s", e.Status, e.Body)
+}
+
+// fetchProfilesFromAPI calls ListAvailableProfiles. An empty list with a nil
+// error means Kiro answered 200 with no profiles. Any other outcome is an
+// error: *profilesHTTPError for a non-200 answer, otherwise the network or
+// decoding error.
+func fetchProfilesFromAPI(accessToken string) ([]kiroProfile, error) {
 	cfg := config.Get()
 	endpoint := cfg.Advanced.ProfilesEndpoint
 	if endpoint == "" {
-		return nil
+		return nil, errors.New("no profiles endpoint configured")
 	}
 	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewBufferString("{}"))
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+accessToken)
@@ -2106,23 +2120,23 @@ func fetchProfilesFromAPI(accessToken string) []kiroProfile {
 	client := &http.Client{Timeout: cfg.Network.HTTPTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil
-	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, &profilesHTTPError{Status: resp.StatusCode, Body: string(body)}
 	}
 	var r struct {
 		Profiles []kiroProfile `json:"profiles"`
 	}
-	if json.Unmarshal(body, &r) != nil {
-		return nil
+	if err := json.Unmarshal(body, &r); err != nil {
+		return nil, fmt.Errorf("parse ListAvailableProfiles response: %w", err)
 	}
-	return r.Profiles
+	return r.Profiles, nil
 }
 
 // selectProfileArn picks the best profile ARN from the available list:
@@ -2148,10 +2162,11 @@ func selectProfileArn(profiles []kiroProfile) string {
 	return ""
 }
 
-// discoverProfileArn finds the user's CodeWhisperer profile ARN: first from Kiro
+// discoverProfile finds the user's CodeWhisperer profile ARN: first from Kiro
 // IDE's stored profile (authoritative), then via the ListAvailableProfiles API
-// with a conservative selection. Returns "" if none can be determined safely.
-func discoverProfileArn(accessToken string) string {
+// with a conservative selection. The result carries the ARN ("" if none can be
+// determined safely) and, when there is none, why.
+func discoverProfile(token TokenData, now time.Time) profileDiscovery {
 	// Kiro IDE's stored profile belongs to whoever is signed into the IDE,
 	// which may or may not be this bearer's user. It is only trusted for the
 	// launched identity and only when the API, asked with this very bearer,
@@ -2159,24 +2174,92 @@ func discoverProfileArn(accessToken string) string {
 	// the ARN stays unresolved and discovery runs again on the next read: a
 	// profile of someone else must never be persisted as this user's. A
 	// fallback identity never borrows the IDE's profile.
-	profiles := fetchProfilesFromAPI(accessToken)
+	profiles, err := fetchProfilesFromAPI(token.AccessToken)
+	if err != nil {
+		return profileDiscovery{Outcome: discoveryFailed, Err: err}
+	}
 	if profile.Active() == profile.Name() {
 		if arn := readKiroProfileArn(); arn != "" {
 			for _, p := range profiles {
 				if p.Arn == arn {
-					return arn
+					return profileDiscovery{Outcome: discoveryFound, Arn: arn, Profiles: profiles}
 				}
 			}
 		}
 	}
-	return selectProfileArn(profiles)
+	if len(profiles) == 0 {
+		// An expired access token also gets 200 with an empty list, so only a
+		// live one proves the identity has no profile.
+		if !accessTokenLive(token, now) {
+			return profileDiscovery{Outcome: discoveryUnverified}
+		}
+		return profileDiscovery{Outcome: discoveryNoProfile}
+	}
+	if arn := selectProfileArn(profiles); arn != "" {
+		return profileDiscovery{Outcome: discoveryFound, Arn: arn, Profiles: profiles}
+	}
+	return profileDiscovery{Outcome: discoveryAmbiguous, Profiles: profiles}
+}
+
+// discoveryOutcome says how a profile discovery ended.
+type discoveryOutcome int
+
+const (
+	discoveryFound      discoveryOutcome = iota // a profile was selected
+	discoveryNoProfile                          // 200, empty list, live access token
+	discoveryUnverified                         // 200, empty list, token not proven live
+	discoveryAmbiguous                          // several profiles, none selectable
+	discoveryFailed                             // HTTP error or network failure
+)
+
+// profileDiscovery is the result of discoverProfile.
+type profileDiscovery struct {
+	Outcome  discoveryOutcome
+	Arn      string
+	Profiles []kiroProfile
+	Err      error
+}
+
+// Notice is the message the user should see for this outcome, "" when a
+// profile was found. startUrl names the portal in the no-profile message.
+func (d profileDiscovery) Notice(startUrl string) string {
+	switch d.Outcome {
+	case discoveryNoProfile:
+		return diagnostics.NoProfileNotice(startUrl)
+	case discoveryUnverified:
+		return diagnostics.UnverifiedProfilesNotice()
+	case discoveryAmbiguous:
+		names := make([]string, 0, len(d.Profiles))
+		for _, p := range d.Profiles {
+			if p.ProfileName != "" {
+				names = append(names, p.ProfileName)
+			} else {
+				names = append(names, p.Arn)
+			}
+		}
+		return diagnostics.AmbiguousProfilesNotice(names)
+	case discoveryFailed:
+		var httpErr *profilesHTTPError
+		if errors.As(d.Err, &httpErr) {
+			return diagnostics.DiscoveryFailedNotice(httpErr.Status, httpErr.Body, nil)
+		}
+		return diagnostics.DiscoveryFailedNotice(0, "", d.Err)
+	}
+	return ""
+}
+
+// accessTokenLive reports whether the access token is known to be unexpired.
+// A missing or unreadable expiry is not proof, so it counts as not live.
+func accessTokenLive(token TokenData, now time.Time) bool {
+	expiresAt, err := time.Parse(time.RFC3339, token.ExpiresAt)
+	return err == nil && expiresAt.After(now)
 }
 
 // requestProfileArn is the profileArn a request made with token carries.
 //
 // The Kiro backend associates each request with a CodeWhisperer profile. For
 // IdC/Enterprise users the correct profile is account-specific and is
-// discovered + persisted on the token (see discoverProfileArn). Sending the
+// discovered + persisted on the token (see discoverProfile). Sending the
 // WRONG profile is worse than sending none — it 403s or silently loses model
 // access — so we never blindly fall back to the shared consumer profile for
 // IdC. Social auth (GitHub/Google/Builder ID) uses the shared consumer profile.
@@ -6997,7 +7080,7 @@ func renewTokenPast(force bool, rejected *TokenData) (renewed TokenData, adopted
 	// straight from a stale login) gets it now, with the bearer that works.
 	var arn string
 	if newToken.AuthMethod == "IdC" && newToken.ProfileArn == "" {
-		arn = discoverProfileArn(newToken.AccessToken)
+		arn = discoverProfile(newToken, time.Now()).Arn
 	}
 	// The discovery call ran outside the lock. The ARN is merged and the
 	// result published only if the file still holds this refresh's
@@ -7304,7 +7387,7 @@ func getToken() (TokenData, error) {
 		// the file holds by then (a refresh may have rotated the tokens
 		// meanwhile), never written as a whole.
 		if token.AuthMethod == "IdC" && token.ProfileArn == "" {
-			if arn := discoverProfileArn(token.AccessToken); arn != "" {
+			if arn := discoverProfile(token, time.Now()).Arn; arn != "" {
 				merged, ok := mergeProfileArn(name, tokenPath, token, arn)
 				if !ok {
 					continue // the file changed hands or is gone: read it again

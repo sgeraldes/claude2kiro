@@ -64,6 +64,13 @@ func AmbiguousProfilesNotice(names []string) string {
 		") and none could be chosen safely, so no profile was saved. Requests will not carry a profile until one is selected."
 }
 
+// UnverifiedProfilesNotice is printed when the profile list came back empty
+// but the access token may have been expired: Kiro answers 200 with an empty
+// list in that case, so the list says nothing about the identity.
+func UnverifiedProfilesNotice() string {
+	return "Kiro listed no profiles, but the access token had expired, and Kiro answers an expired token with an empty list. Nothing is known about the identity yet. Run `claude2kiro refresh` and try again."
+}
+
 // DiscoveryFailedNotice is printed when ListAvailableProfiles did not answer
 // with a list: status and body for an HTTP error (status != 0), err for a
 // failure before an answer arrived.
