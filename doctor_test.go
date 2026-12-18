@@ -341,13 +341,15 @@ func TestDoctorIdCWithProfileAndInvalidTokenExplainsNoAccess(t *testing.T) {
 		t.Error("profiles are only listed when the ARN is missing")
 	}
 	cat := checkByID(t, r, "model_catalog")
-	for _, want := range []string{"no access to profile " + doctorSecretArn, "another account", `status 403: {"message":"Invalid token"}`} {
+	for _, want := range []string{"no access to the saved Kiro profile", "another account", `status 403: {"message":"Invalid token"}`} {
 		if !strings.Contains(cat.Detail, want) {
 			t.Errorf("catalogue detail lacks %q: %s", want, cat.Detail)
 		}
 	}
-	if strings.Contains(cat.Detail, doctorSecretAccess) {
-		t.Errorf("access token leaked: %s", cat.Detail)
+	for _, secret := range []string{doctorSecretAccess, doctorSecretArn, "123456789012"} {
+		if strings.Contains(cat.Detail, secret) {
+			t.Errorf("%q leaked: %s", secret, cat.Detail)
+		}
 	}
 }
 
@@ -406,7 +408,7 @@ func TestDoctorUnknownExpiryIsNotProofOfALiveToken(t *testing.T) {
 				return nil, &models.StatusError{Status: 403, Body: `{"message":"Invalid token"}`}
 			}
 			cat := checkByID(t, collectDoctorReport(opts), "model_catalog")
-			if strings.Contains(cat.Detail, "no access to") {
+			if strings.Contains(cat.Detail, "no access to the saved Kiro profile") {
 				t.Errorf("claims no access for a token of unknown expiry: %s", cat.Detail)
 			}
 		})

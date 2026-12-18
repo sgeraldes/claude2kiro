@@ -12,12 +12,14 @@ import (
 // profile discovery, into text that says what happened and what to do. Doctor,
 // the menu credits line and the login all use it.
 
-// loginFix is the action every no-profile message ends with.
-const loginFix = "Check in the browser that you signed in with your own account (sign out of the portal if it is another one), or ask an admin to assign the Kiro subscription. Then run `claude2kiro logout && claude2kiro login`."
+// loginFix is the action every no-profile message ends with. It says which
+// command goes with which cause, so one message never gives two instructions
+// for the same case.
+const loginFix = "If the subscription is missing, ask an admin to assign it: once it is assigned, `claude2kiro refresh` is enough. If you signed in with another account, sign out of the portal in the browser and run `claude2kiro logout && claude2kiro login`."
 
 // NoSavedProfileHint is what doctor adds to an IdC token that has no profile
 // ARN saved.
-const NoSavedProfileHint = "no Kiro profile is saved for this IdC identity: it has no Kiro subscription or discovery failed; `claude2kiro refresh` retries the discovery, and after fixing the account run `claude2kiro logout && claude2kiro login`"
+const NoSavedProfileHint = "no Kiro profile is saved for this IdC identity: it has no Kiro subscription or discovery failed; once the subscription is assigned `claude2kiro refresh` retries the discovery, and if you signed in with another account run `claude2kiro logout && claude2kiro login`"
 
 // rawAnswerLimit bounds the part of a Kiro response body quoted in a message.
 const rawAnswerLimit = 200
@@ -45,7 +47,10 @@ func TranslateKiroError(ctx KiroContext, status int, body string) string {
 		return "This token has no Kiro profile: the identity has no Kiro subscription, or its profile could not be discovered. " +
 			loginFix + " (Kiro answered: " + raw + ")"
 	case idc && ctx.ProfileArn != "" && ctx.TokenValid && status == 403 && strings.Contains(lower, "invalid token"):
-		return "This identity has no access to profile " + ctx.ProfileArn + ": the Kiro subscription is missing or you signed in with another account. " +
+		// The profile ARN is deliberately not named: it holds the AWS account
+		// id, and these messages reach logs, the credits endpoint and bug
+		// reports. `claude2kiro status` shows what is saved.
+		return "This identity has no access to the saved Kiro profile: the Kiro subscription is missing or you signed in with another account. " +
 			loginFix + " (Kiro answered: " + raw + ")"
 	}
 	return raw
@@ -58,7 +63,7 @@ func NoProfileNotice(startUrl string) string {
 	if startUrl != "" {
 		who += " at " + startUrl
 	}
-	return who + " has no Kiro profile assigned. The token was saved, so once an admin assigns the subscription `claude2kiro refresh` is enough. " + loginFix
+	return who + " has no Kiro profile assigned. The token was saved. " + loginFix
 }
 
 // AmbiguousProfilesNotice is printed when several profiles are available and
@@ -75,6 +80,11 @@ func UnverifiedProfilesNotice() string {
 	return "Kiro listed no profiles, but the access token had expired, and Kiro answers an expired token with an empty list. Nothing is known about the identity yet. Run `claude2kiro refresh` and try again."
 }
 
+// DiscoveryRetryTail follows DiscoveryFailedNotice where the discovery runs
+// while a token is being issued or renewed. Doctor only reports, so it leaves
+// it out.
+const DiscoveryRetryTail = " No profile was saved. It is tried again the next time the token is read."
+
 // DiscoveryFailedNotice is printed when ListAvailableProfiles did not answer
 // with a list: status and body for an HTTP error (status != 0), err for a
 // failure before an answer arrived.
@@ -88,5 +98,5 @@ func DiscoveryFailedNotice(status int, body string, err error) string {
 	} else if err != nil {
 		cause = err.Error()
 	}
-	return "Kiro profile discovery failed (" + cause + "), so no profile was saved. It is tried again the next time the token is read."
+	return "Kiro profile discovery failed (" + cause + ")."
 }

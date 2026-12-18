@@ -149,16 +149,15 @@ func doctorCatalogCheck(opts doctorOptions, cfg *config.Config, facts diagnostic
 
 // explainCatalogError turns a ListAvailableModels failure into the shared
 // explanation when it is one of the known IdC identity answers. Any other
-// error keeps the secrets redacted, as before. The explanation names the
-// profile ARN on purpose: it is what the user has to compare with the
-// subscription an admin assigned.
+// error keeps the secrets redacted, as before. The profile ARN is never
+// printed, in the explanation or anywhere else.
 func explainCatalogError(err error, facts diagnostics.TokenFacts) error {
 	var statusErr *models.StatusError
 	if errors.As(err, &statusErr) {
 		ctx := diagnostics.KiroContext{AuthMethod: facts.AuthMethod, ProfileArn: facts.ProfileArn, TokenValid: facts.Live}
 		raw := fmt.Sprintf("status %d: %s", statusErr.Status, statusErr.Body)
 		if msg := diagnostics.TranslateKiroError(ctx, statusErr.Status, statusErr.Body); msg != raw {
-			return errors.New(redact(msg, facts.AccessToken))
+			return errors.New(redact(msg, facts.AccessToken, facts.ProfileArn))
 		}
 	}
 	return errors.New(redact(err.Error(), facts.AccessToken, facts.ProfileArn))

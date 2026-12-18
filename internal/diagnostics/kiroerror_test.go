@@ -31,13 +31,18 @@ func TestTranslateKiroErrorIdCWithProfileAndLiveToken(t *testing.T) {
 	ctx := KiroContext{AuthMethod: "IdC", ProfileArn: "arn:aws:codewhisperer:us-east-1:111:profile/X", TokenValid: true}
 	got := TranslateKiroError(ctx, 403, invalidTokenBody)
 	for _, want := range []string{
-		"no access to profile arn:aws:codewhisperer:us-east-1:111:profile/X",
+		"This identity has no access to the saved Kiro profile: the Kiro subscription is missing or you signed in with another account.",
 		"subscription is missing or you signed in with another account",
 		"claude2kiro logout && claude2kiro login",
 		"Kiro answered: status 403: " + invalidTokenBody,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("message lacks %q:\n%s", want, got)
+		}
+	}
+	for _, secret := range []string{ctx.ProfileArn, "arn:aws", "111"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("message names the profile ARN (%q): %s", secret, got)
 		}
 	}
 }
@@ -70,7 +75,7 @@ func TestProfileNotices(t *testing.T) {
 			t.Errorf("no-profile notice lacks %q: %s", want, none)
 		}
 	}
-	if got := NoProfileNotice(""); strings.Contains(got, "  ") || !strings.Contains(got, "no Kiro profile assigned") {
+	if got := NoProfileNotice(""); strings.Contains(got, "\n") || strings.Contains(got, "  ") || !strings.Contains(got, "no Kiro profile assigned") {
 		t.Errorf("no-profile notice without a start URL: %s", got)
 	}
 
@@ -84,6 +89,9 @@ func TestProfileNotices(t *testing.T) {
 	failed := DiscoveryFailedNotice(500, strings.Repeat("x", 500), nil)
 	if !strings.Contains(failed, "status 500") || len(failed) > 600 {
 		t.Errorf("failed notice must carry the status and a trimmed body: %d bytes: %s", len(failed), failed)
+	}
+	if strings.Contains(failed, "tried again") {
+		t.Errorf("the notice alone must not promise a retry, doctor reuses it: %s", failed)
 	}
 	if strings.Contains(failed, "no Kiro profile assigned") {
 		t.Errorf("a failed discovery must not claim there is no profile: %s", failed)

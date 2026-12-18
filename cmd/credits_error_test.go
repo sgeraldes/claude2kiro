@@ -61,10 +61,13 @@ func TestCreditsErrorIdCWithProfileAndValidTokenSaysNoAccess(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 	got := info.Error.Error()
-	for _, want := range []string{"This identity has no access to profile " + arn, "status 403"} {
+	for _, want := range []string{"This identity has no access to the saved Kiro profile: the Kiro subscription is missing or you signed in with another account.", "status 403"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("error %q does not contain %q", got, want)
 		}
+	}
+	if strings.Contains(got, arn) || strings.Contains(got, "123456789012") {
+		t.Errorf("error names the profile ARN: %q", got)
 	}
 }
 

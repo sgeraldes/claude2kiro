@@ -2241,9 +2241,9 @@ func (d profileDiscovery) Notice(startUrl string) string {
 	case discoveryFailed:
 		var httpErr *profilesHTTPError
 		if errors.As(d.Err, &httpErr) {
-			return diagnostics.DiscoveryFailedNotice(httpErr.Status, httpErr.Body, nil)
+			return diagnostics.DiscoveryFailedNotice(httpErr.Status, httpErr.Body, nil) + diagnostics.DiscoveryRetryTail
 		}
-		return diagnostics.DiscoveryFailedNotice(0, "", d.Err)
+		return diagnostics.DiscoveryFailedNotice(0, "", d.Err) + diagnostics.DiscoveryRetryTail
 	}
 	return ""
 }
