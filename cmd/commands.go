@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/sgeraldes/claude2kiro/internal/attachments"
 	"github.com/sgeraldes/claude2kiro/internal/config"
+	"github.com/sgeraldes/claude2kiro/internal/diagnostics"
 	"github.com/sgeraldes/claude2kiro/internal/kiroide"
 	"github.com/sgeraldes/claude2kiro/internal/profile"
 	"github.com/sgeraldes/claude2kiro/internal/tokenfile"
@@ -1250,6 +1252,16 @@ type CreditsInfo struct {
 	Error            error
 }
 
+// tokenExpiredAt reports whether the access token had expired at the given
+// time. A token with no readable expiry is not reported as expired.
+func tokenExpiredAt(token TokenData, at time.Time) bool {
+	expiresAt, err := time.Parse(time.RFC3339, token.ExpiresAt)
+	if err != nil {
+		return false
+	}
+	return !expiresAt.After(at)
+}
+
 // GetCreditsInfo fetches credit information from Kiro API
 func GetCreditsInfo() CreditsInfo {
 	token, err := GetToken()
@@ -1280,6 +1292,7 @@ func GetCreditsInfo() CreditsInfo {
 	req.Header.Set("User-Agent", kiroide.UserAgent())
 
 	client := &http.Client{Timeout: config.Get().Network.HTTPTimeout}
+	requestedAt := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
 		return CreditsInfo{Error: fmt.Errorf("request failed: %v", err)}
@@ -1297,7 +1310,12 @@ func GetCreditsInfo() CreditsInfo {
 		if len(bodyPreview) > 200 {
 			bodyPreview = bodyPreview[:200] + "..."
 		}
-		return CreditsInfo{Error: fmt.Errorf("status %d: %s", resp.StatusCode, bodyPreview)}
+		kiroCtx := diagnostics.KiroContext{
+			AuthMethod: token.AuthMethod,
+			ProfileArn: token.ProfileArn,
+			TokenValid: !tokenExpiredAt(token, requestedAt),
+		}
+		return CreditsInfo{Error: errors.New(diagnostics.TranslateKiroError(kiroCtx, resp.StatusCode, bodyPreview))}
 	}
 
 	var usageResp UsageLimitsResponse
