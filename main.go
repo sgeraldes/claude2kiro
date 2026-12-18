@@ -8189,7 +8189,7 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 		"stop_reason":   summary.StopReason,
 		"stop_sequence": nil,
 		"type":          "message",
-		// The same estimates as the streaming path: characters / 4.
+		// The same estimates as the streaming path: bytes / 4 (output rounded up).
 		"usage": map[string]any{
 			"input_tokens":  len(cwReqBody) / 4,
 			"output_tokens": estimatedOutputTokens(outputChars),
@@ -8239,7 +8239,7 @@ func writeNonStreamJSON(w http.ResponseWriter, v any) error {
 	return nil
 }
 
-// estimatedOutputTokens is the output usage reported to the client: characters
+// estimatedOutputTokens is the output usage reported to the client: bytes
 // / 4, rounded up, so an answer with any text never reports 0 tokens ("OK" was
 // reported as 0 with plain integer division).
 func estimatedOutputTokens(chars int) int {

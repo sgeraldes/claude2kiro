@@ -157,7 +157,7 @@ func TestNonStreamMalformedToolInputIsAnError(t *testing.T) {
 }
 
 // Non-streaming usage uses the streaming path's estimates: input is the
-// request body's bytes / 4, output the characters of text and tool input / 4.
+// request body's bytes / 4, output the bytes of text and tool input / 4 rounded up.
 func TestNonStreamUsageEstimatesTokensLikeStreaming(t *testing.T) {
 	text := "Hello there, this is the answer text."
 	input := `{"file_path":"some/long/path/name.go"}`
@@ -188,7 +188,7 @@ func TestNonStreamUsageShortAnswerIsNotZero(t *testing.T) {
 }
 
 func TestEstimatedOutputTokensRoundsUp(t *testing.T) {
-	for chars, want := range map[int]int{0: 0, 1: 1, 2: 1, 4: 1, 5: 2, 8: 2, 9: 3} {
+	for chars, want := range map[int]int{0: 0, 1: 1, 2: 1, 3: 1, 4: 1, 5: 2, 8: 2, 9: 3} {
 		if got := estimatedOutputTokens(chars); got != want {
 			t.Errorf("estimatedOutputTokens(%d) = %d, want %d", chars, got, want)
 		}
