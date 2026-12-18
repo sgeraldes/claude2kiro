@@ -43,6 +43,7 @@ import (
 	creditshist "github.com/sgeraldes/claude2kiro/internal/credits"
 	webdash "github.com/sgeraldes/claude2kiro/internal/dashboard"
 	"github.com/sgeraldes/claude2kiro/internal/debug"
+	"github.com/sgeraldes/claude2kiro/internal/diagnostics"
 	"github.com/sgeraldes/claude2kiro/internal/kiroide"
 	"github.com/sgeraldes/claude2kiro/internal/models"
 
@@ -2088,16 +2089,29 @@ type kiroProfile struct {
 	} `json:"identityDetails"`
 }
 
-// fetchProfilesFromAPI calls ListAvailableProfiles and returns the profiles.
-func fetchProfilesFromAPI(accessToken string) []kiroProfile {
+// profilesHTTPError is a ListAvailableProfiles answer other than 200.
+type profilesHTTPError struct {
+	Status int
+	Body   string
+}
+
+func (e *profilesHTTPError) Error() string {
+	return fmt.Sprintf("ListAvailableProfiles status %d: %s", e.Status, e.Body)
+}
+
+// fetchProfilesFromAPI calls ListAvailableProfiles. An empty list with a nil
+// error means Kiro answered 200 with no profiles. Any other outcome is an
+// error: *profilesHTTPError for a non-200 answer, otherwise the network or
+// decoding error.
+func fetchProfilesFromAPI(accessToken string) ([]kiroProfile, error) {
 	cfg := config.Get()
 	endpoint := cfg.Advanced.ProfilesEndpoint
 	if endpoint == "" {
-		return nil
+		return nil, errors.New("no profiles endpoint configured")
 	}
 	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewBufferString("{}"))
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+accessToken)
@@ -2106,23 +2120,23 @@ func fetchProfilesFromAPI(accessToken string) []kiroProfile {
 	client := &http.Client{Timeout: cfg.Network.HTTPTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil
-	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, &profilesHTTPError{Status: resp.StatusCode, Body: string(body)}
 	}
 	var r struct {
 		Profiles []kiroProfile `json:"profiles"`
 	}
-	if json.Unmarshal(body, &r) != nil {
-		return nil
+	if err := json.Unmarshal(body, &r); err != nil {
+		return nil, fmt.Errorf("parse ListAvailableProfiles response: %w", err)
 	}
-	return r.Profiles
+	return r.Profiles, nil
 }
 
 // selectProfileArn picks the best profile ARN from the available list:
@@ -2148,10 +2162,11 @@ func selectProfileArn(profiles []kiroProfile) string {
 	return ""
 }
 
-// discoverProfileArn finds the user's CodeWhisperer profile ARN: first from Kiro
+// discoverProfile finds the user's CodeWhisperer profile ARN: first from Kiro
 // IDE's stored profile (authoritative), then via the ListAvailableProfiles API
-// with a conservative selection. Returns "" if none can be determined safely.
-func discoverProfileArn(accessToken string) string {
+// with a conservative selection. The result carries the ARN ("" if none can be
+// determined safely) and, when there is none, why.
+func discoverProfile(token TokenData, now time.Time) profileDiscovery {
 	// Kiro IDE's stored profile belongs to whoever is signed into the IDE,
 	// which may or may not be this bearer's user. It is only trusted for the
 	// launched identity and only when the API, asked with this very bearer,
@@ -2159,24 +2174,91 @@ func discoverProfileArn(accessToken string) string {
 	// the ARN stays unresolved and discovery runs again on the next read: a
 	// profile of someone else must never be persisted as this user's. A
 	// fallback identity never borrows the IDE's profile.
-	profiles := fetchProfilesFromAPI(accessToken)
+	profiles, err := fetchProfilesFromAPI(token.AccessToken)
+	if err != nil {
+		return profileDiscovery{Outcome: discoveryFailed, Err: err}
+	}
 	if profile.Active() == profile.Name() {
 		if arn := readKiroProfileArn(); arn != "" {
 			for _, p := range profiles {
 				if p.Arn == arn {
-					return arn
+					return profileDiscovery{Outcome: discoveryFound, Arn: arn, Profiles: profiles}
 				}
 			}
 		}
 	}
-	return selectProfileArn(profiles)
+	if len(profiles) == 0 {
+		// An expired access token also gets 200 with an empty list, so only a
+		// live one proves the identity has no profile.
+		if !accessTokenLive(token, now) {
+			return profileDiscovery{Outcome: discoveryUnverified}
+		}
+		return profileDiscovery{Outcome: discoveryNoProfile}
+	}
+	if arn := selectProfileArn(profiles); arn != "" {
+		return profileDiscovery{Outcome: discoveryFound, Arn: arn, Profiles: profiles}
+	}
+	return profileDiscovery{Outcome: discoveryAmbiguous, Profiles: profiles}
+}
+
+// discoveryOutcome says how a profile discovery ended.
+type discoveryOutcome int
+
+const (
+	discoveryFound      discoveryOutcome = iota // a profile was selected
+	discoveryNoProfile                          // 200, empty list, live access token
+	discoveryUnverified                         // 200, empty list, token not proven live
+	discoveryAmbiguous                          // several profiles, none selectable
+	discoveryFailed                             // HTTP error or network failure
+)
+
+// profileDiscovery is the result of discoverProfile.
+type profileDiscovery struct {
+	Outcome  discoveryOutcome
+	Arn      string
+	Profiles []kiroProfile
+	Err      error
+}
+
+// Notice is the message the user should see for this outcome, "" when a
+// profile was found. startUrl names the portal in the no-profile message.
+func (d profileDiscovery) Notice(startUrl string) string {
+	switch d.Outcome {
+	case discoveryNoProfile:
+		return diagnostics.NoProfileNotice(startUrl)
+	case discoveryUnverified:
+		return diagnostics.UnverifiedProfilesNotice()
+	case discoveryAmbiguous:
+		names := make([]string, 0, len(d.Profiles))
+		for _, p := range d.Profiles {
+			if p.ProfileName != "" {
+				names = append(names, p.ProfileName)
+			} else {
+				names = append(names, p.Arn)
+			}
+		}
+		return diagnostics.AmbiguousProfilesNotice(names)
+	case discoveryFailed:
+		var httpErr *profilesHTTPError
+		if errors.As(d.Err, &httpErr) {
+			return diagnostics.DiscoveryFailedNotice(httpErr.Status, httpErr.Body, nil) + diagnostics.DiscoveryRetryTail
+		}
+		return diagnostics.DiscoveryFailedNotice(0, "", d.Err) + diagnostics.DiscoveryRetryTail
+	}
+	return ""
+}
+
+// accessTokenLive reports whether the access token is known to be unexpired
+// (diagnostics.TokenLive, the rule doctor and the credits line share).
+func accessTokenLive(token TokenData, now time.Time) bool {
+	return diagnostics.TokenLive(token.ExpiresAt, now)
 }
 
 // requestProfileArn is the profileArn a request made with token carries.
 //
 // The Kiro backend associates each request with a CodeWhisperer profile. For
 // IdC/Enterprise users the correct profile is account-specific and is
-// discovered + persisted on the token (see discoverProfileArn). Sending the
+// discovered + persisted on the token (see discoverProfile). Sending the
 // WRONG profile is worse than sending none — it 403s or silently loses model
 // access — so we never blindly fall back to the shared consumer profile for
 // IdC. Social auth (GitHub/Google/Builder ID) uses the shared consumer profile.
@@ -6619,16 +6701,10 @@ func loginIdC(provider, startUrl, region string) {
 			os.Exit(1)
 		}
 
-		// Save token to file
-		if err := saveToken(token); err != nil {
-			fmt.Printf("Failed to save token: %v\n", err)
+		if err := finishIdCLogin(token, provider, region); err != nil {
+			fmt.Println(err)
 			os.Exit(1)
 		}
-
-		fmt.Println("\n✓ Login successful!")
-		fmt.Printf("Provider: %s\n", provider)
-		fmt.Printf("Region: %s\n", region)
-		fmt.Printf("Token expires at: %s\n", token.ExpiresAt)
 		fmt.Println("\nYou can now run 'claude2kiro server' to start the proxy.")
 
 	case err := <-errChan:
@@ -6641,6 +6717,37 @@ func loginIdC(provider, startUrl, region string) {
 		fmt.Println("Authentication timed out. Please try again.")
 		os.Exit(1)
 	}
+}
+
+// finishIdCLogin completes an IdC login: it finds the Kiro profile of the
+// identity now, while the access token is fresh, so a missing subscription is
+// reported at login and not as a 400 on the first request. The token is saved
+// either way, so an admin can assign the subscription and the user only
+// refreshes.
+func finishIdCLogin(token *TokenData, provider, region string) error {
+	profileNotice := discoverProfileAtLogin(token)
+	if err := saveToken(token); err != nil {
+		return fmt.Errorf("Failed to save token: %v", err)
+	}
+	fmt.Println("\n✓ Login successful!")
+	fmt.Printf("Provider: %s\n", provider)
+	fmt.Printf("Region: %s\n", region)
+	fmt.Printf("Token expires at: %s\n", token.ExpiresAt)
+	if profileNotice != "" {
+		fmt.Printf("\nWarning: %s\n", profileNotice)
+	}
+	return nil
+}
+
+// discoverProfileAtLogin runs profile discovery for a token just issued by an
+// IdC login. It sets token.ProfileArn when a profile is found and returns the
+// notice to show the user, "" when there is nothing to report.
+func discoverProfileAtLogin(token *TokenData) string {
+	d := discoverProfile(*token, time.Now())
+	if d.Arn != "" {
+		token.ProfileArn = d.Arn
+	}
+	return d.Notice(token.StartUrl)
 }
 
 // exchangeCodeForTokensIdC exchanges auth code for tokens via SSO OIDC
@@ -6788,7 +6895,8 @@ func readToken() {
 // refreshToken is the `refresh` command: the same writer the proxy uses,
 // so the file lock, the credential check and the cache all see it.
 func refreshToken() {
-	if err := renewToken(true); err != nil {
+	_, _, discovery, err := renewTokenDiscovering(true, nil)
+	if err != nil {
 		fmt.Printf("Token refresh failed: %v\n", err)
 		os.Exit(1)
 	}
@@ -6803,7 +6911,15 @@ func refreshToken() {
 	if len(tokenPreview) > 20 {
 		tokenPreview = tokenPreview[:20]
 	}
+	fmt.Println("Token refreshed successfully")
 	fmt.Printf("New Access Token: %s...\n", tokenPreview)
+	// The refresh tried to discover a missing profile; say why it is still
+	// missing, from the answer it already got.
+	if discovery != nil {
+		if notice := discovery.Notice(newToken.StartUrl); notice != "" {
+			fmt.Printf("Warning: %s\n", notice)
+		}
+	}
 }
 
 // refreshTokenIdC refreshes token using AWS SSO OIDC
@@ -6965,6 +7081,15 @@ func renewToken(force bool) error {
 // the token the provider issued (what the file holds unless a later login
 // took it over).
 func renewTokenPast(force bool, rejected *TokenData) (renewed TokenData, adopted bool, err error) {
+	renewed, adopted, _, err = renewTokenDiscovering(force, rejected)
+	return renewed, adopted, err
+}
+
+// renewTokenDiscovering is renewTokenPast that also returns the profile
+// discovery it ran, nil when it ran none (the token already had a profile, is
+// not IdC, or nothing was renewed). The `refresh` command reports from it
+// instead of asking Kiro a second time.
+func renewTokenDiscovering(force bool, rejected *TokenData) (renewed TokenData, adopted bool, discovery *profileDiscovery, err error) {
 	tokenRefreshMutex.Lock()
 	defer tokenRefreshMutex.Unlock()
 
@@ -6976,7 +7101,7 @@ func renewTokenPast(force bool, rejected *TokenData) (renewed TokenData, adopted
 	identityName := profile.Active()
 	tokenPath := tokenFilePathFor(identityName)
 	if tokenPath == "" {
-		return TokenData{}, false, fmt.Errorf("failed to get user home directory")
+		return TokenData{}, false, nil, fmt.Errorf("failed to get user home directory")
 	}
 
 	// The lock is held from the read through the write, HTTP call included:
@@ -6985,19 +7110,20 @@ func renewTokenPast(force bool, rejected *TokenData) (renewed TokenData, adopted
 	// login or a logout in another process waits for the write.
 	unlock, err := tokenfile.Lock(tokenPath)
 	if err != nil {
-		return TokenData{}, false, err
+		return TokenData{}, false, nil, err
 	}
 	newToken, adopted, err := renewTokenLocked(tokenPath, force, rejected)
 	unlock()
 	if err != nil || adopted || newToken.AccessToken == "" {
-		return newToken, adopted, err
+		return newToken, adopted, nil, err
 	}
 
 	// An IdC token that never had its profileArn resolved (a reserve refreshed
 	// straight from a stale login) gets it now, with the bearer that works.
 	var arn string
 	if newToken.AuthMethod == "IdC" && newToken.ProfileArn == "" {
-		arn = discoverProfileArn(newToken.AccessToken)
+		d := discoverProfile(newToken, time.Now())
+		discovery, arn = &d, d.Arn
 	}
 	// The discovery call ran outside the lock. The ARN is merged and the
 	// result published only if the file still holds this refresh's
@@ -7005,11 +7131,13 @@ func renewTokenPast(force bool, rejected *TokenData) (renewed TokenData, adopted
 	// another process, owns the file now and nothing of this refresh is
 	// published; the cache stays empty until the next read.
 	if _, ok := publishFromFile(identityName, tokenPath, newToken, arn); !ok {
-		return newToken, false, nil
+		return newToken, false, discovery, nil
 	}
 
-	fmt.Println("Token refreshed successfully")
-	return newToken, false, nil
+	// No output here: the TUI calls this while it owns the terminal, and a
+	// line written to stdout lands on top of its screen. The `refresh`
+	// command reports success itself.
+	return newToken, false, discovery, nil
 }
 
 // renewTokenLocked reads, renews and writes the token file for a caller that
@@ -7304,7 +7432,7 @@ func getToken() (TokenData, error) {
 		// the file holds by then (a refresh may have rotated the tokens
 		// meanwhile), never written as a whole.
 		if token.AuthMethod == "IdC" && token.ProfileArn == "" {
-			if arn := discoverProfileArn(token.AccessToken); arn != "" {
+			if arn := discoverProfile(token, time.Now()).Arn; arn != "" {
 				merged, ok := mergeProfileArn(name, tokenPath, token, arn)
 				if !ok {
 					continue // the file changed hands or is gone: read it again

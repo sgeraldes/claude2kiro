@@ -56,6 +56,16 @@ GitHub and Google use Kiro's device authorization: the terminal prints a short c
 `app.kiro.dev` link, you approve the code in the browser, and the login finishes on its own
 (no local callback port is involved).
 
+Enterprise Identity Center signs in as whoever the browser is already signed in to at
+the portal. When the login ends, claude2kiro asks Kiro which profile that identity has.
+If it has none (no Kiro subscription assigned, or the browser held another account), the
+login still succeeds and saves the token, and prints a `Warning:` that says so. If the
+account was the wrong one, sign out of the portal in the browser and run
+`claude2kiro logout && claude2kiro login`. If the subscription is missing, ask an admin
+to assign it; once it is assigned, `claude2kiro refresh` is enough. A warning that
+discovery failed (status and answer from Kiro) is not "no profile": run
+`claude2kiro refresh` to try again.
+
 `--no-browser` prints the sign-in URL instead of opening the default browser, so a second
 identity can be signed in from a private window while the default browser holds the first
 one's session. Set `CLAUDE2KIRO_PROFILE=<name>` to keep that identity's token, login
@@ -171,7 +181,7 @@ Use this when you want to upgrade without reinstalling manually.
 | `claude2kiro` | Launch the interactive TUI |
 | `claude2kiro login` | Open the browser-based login flow |
 | `claude2kiro read` | Show saved token information |
-| `claude2kiro refresh` | Refresh the current token |
+| `claude2kiro refresh` | Refresh the current token. For an Enterprise (IdC) token with no saved Kiro profile it asks Kiro for the profile once more and prints a `Warning:` with the reason if the identity still has none |
 | `claude2kiro export [--show-token]` | Print environment variables for manual proxy usage (see below) |
 | `claude2kiro claude` | Configure Claude Code globally |
 | `claude2kiro run [args...]` | Start proxy and launch Claude Code (installs Claude Code if missing) |
@@ -314,15 +324,15 @@ request.
 ```bash
 claude2kiro doctor            # text report
 claude2kiro doctor --json     # the same report as JSON, to attach to a bug report
-claude2kiro doctor --offline  # skip the network call to Kiro
+claude2kiro doctor --offline  # skip the network calls to Kiro
 ```
 
 | Check | What it looks at |
 |---|---|
 | Config | Which config file the active profile reads, and whether it parses |
-| Kiro token | Token file of the active profile: auth method, provider, region, whether a profile ARN and a refresh token are present, time left on the access token |
+| Kiro token | Token file of the active profile: auth method, provider, region, whether a profile ARN and a refresh token are present, time left on the access token. An Enterprise (IdC) token with no saved profile is a `WARN`; when the access token is known to be live, doctor also calls `ListAvailableProfiles` (read only) and says whether the list was empty, how many profiles it holds, or why the call failed. `--offline` skips that call |
 | Fallback `<name>` | The token of each profile in `auth.fallback_profiles` |
-| Model catalogue | Calls `ListAvailableModels` (costs no credits) with the token as it is on disk; reports how many models the account has and whether `auto` is among them |
+| Model catalogue | Calls `ListAvailableModels` (costs no credits) with the token as it is on disk; reports how many models the account has and whether `auto` is among them. An Enterprise (IdC) answer that means "no profile" (`400 Invalid profileArn` with no saved profile, or `403 Invalid token` with a live token and a saved profile) is explained in words, with Kiro's raw answer kept at the end |
 | Proxy | The profile's port file and the proxy's `/health`, the same way `run` decides to attach; reports a stale port file or a proxy of another profile |
 | Claude Code | Where the `claude` CLI is, and any persistent routing (`settings.json` env, the kiro-proxy plugin, the proxy account in `.claude.json`) |
 | Claude Desktop | Whether the gateway config written by `claude2kiro desktop` is present (Windows) |
@@ -330,8 +340,10 @@ claude2kiro doctor --offline  # skip the network call to Kiro
 
 Each line is `OK`, `WARN` or `ERROR`. The command exits with status 1 when any
 check is `ERROR` (for example no token), so a script can use it as a health
-check. Token values, the profile ARN and API keys are never printed; they are
-reported as present or absent.
+check. Token values, the profile ARN and API keys are never printed, in the report
+or in any error message; they are reported as present or absent. An access token
+whose expiry is missing or unreadable is not treated as live, so doctor does not
+conclude "no profile" or "no access" from it.
 
 Inside Claude Code, `/kiro-proxy:doctor` runs the same report.
 
@@ -350,6 +362,23 @@ Your token may be expired. Try:
 ```bash
 claude2kiro refresh
 ```
+
+### Enterprise login: "no Kiro profile" or "no access to the saved Kiro profile"
+
+These come from an Enterprise (IdC) identity that Kiro does not know as a subscriber.
+Kiro's own answers (`400 Invalid profileArn.`, `403 Invalid token` with a token that has
+not expired) do not name the cause, so `claude2kiro doctor`, `claude2kiro credits` and the
+menu translate them:
+
+- "This token has no Kiro profile": the identity has no subscription, or its profile could
+  not be discovered.
+- "This identity has no access to the saved Kiro profile": the subscription is missing, or
+  you signed in with another account than the one the saved profile belongs to.
+
+If the subscription is missing, ask an admin to assign it. Once it is assigned,
+`claude2kiro refresh` is enough. If the browser held another account, sign out of the
+portal there and run `claude2kiro logout && claude2kiro login`. The menu shows a one-line
+summary; `claude2kiro doctor` shows the full text and Kiro's raw answer.
 
 ### Claude Code not found
 

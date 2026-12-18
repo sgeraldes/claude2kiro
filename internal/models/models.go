@@ -124,6 +124,17 @@ func ListModelsURL(generateEndpoint string) (string, error) {
 	return u.String(), nil
 }
 
+// StatusError is a ListAvailableModels answer other than 200. Callers read
+// Status and Body to explain the failure; Error keeps the text used before.
+type StatusError struct {
+	Status int
+	Body   string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("ListAvailableModels status %d: %s", e.Status, e.Body)
+}
+
 // Fetch calls ListAvailableModels and returns the available models in server order.
 // generateEndpoint is the configured CodeWhisperer endpoint
 // (…amazonaws.com/generateAssistantResponse); the models path is derived from it.
@@ -167,7 +178,7 @@ func Fetch(generateEndpoint, accessToken, profileArn, userAgent string, timeout 
 		if len(preview) > 200 {
 			preview = preview[:200]
 		}
-		return nil, fmt.Errorf("ListAvailableModels status %d: %s", resp.StatusCode, preview)
+		return nil, &StatusError{Status: resp.StatusCode, Body: preview}
 	}
 
 	var lr listResponse

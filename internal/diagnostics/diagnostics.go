@@ -87,14 +87,28 @@ type tokenFields struct {
 	Provider     string `json:"provider"`
 	Region       string `json:"region"`
 	ProfileArn   string `json:"profileArn"`
+	StartUrl     string `json:"startUrl"`
 }
 
 // TokenFacts is what a token check learned, for callers that need more than
 // the printed line (the catalogue check needs to know the token is usable).
 type TokenFacts struct {
-	Usable      bool // access token present and not expired
+	Usable      bool // access token present and not known to be expired
+	Live        bool // access token known to be unexpired (TokenLive)
 	AccessToken string
 	ProfileArn  string
+	AuthMethod  string
+}
+
+// TokenLive reports whether an access token with this expiresAt (RFC 3339) is
+// known to be unexpired at now. A missing or unreadable expiry is not proof, so
+// it counts as not live. Kiro answers an expired token with 200 and an empty
+// profile list, or 403 "Invalid token", so only a live token lets those
+// answers say anything about the identity. Doctor, profile discovery and the
+// credits line all use this one rule.
+func TokenLive(expiresAt string, now time.Time) bool {
+	t, err := time.Parse(time.RFC3339, expiresAt)
+	return err == nil && t.After(now)
 }
 
 // TokenCheck reports on a Kiro token file. data and readErr are the result of
@@ -140,7 +154,11 @@ func TokenCheck(id, label string, data []byte, readErr error, missing bool, now 
 	parts = append(parts, "profile ARN "+presence(t.ProfileArn), "refresh token "+presence(t.RefreshToken))
 
 	c.Severity = SeverityOK
-	facts := TokenFacts{Usable: true, AccessToken: t.AccessToken, ProfileArn: t.ProfileArn}
+	facts := TokenFacts{Usable: true, Live: TokenLive(t.ExpiresAt, now), AccessToken: t.AccessToken, ProfileArn: t.ProfileArn, AuthMethod: t.AuthMethod}
+	if t.AuthMethod == "IdC" && t.ProfileArn == "" {
+		c.Severity = SeverityWarn
+		parts = append(parts, NoSavedProfileHint)
+	}
 	switch expiresAt, err := time.Parse(time.RFC3339, t.ExpiresAt); {
 	case t.ExpiresAt == "":
 		c.Severity = SeverityWarn

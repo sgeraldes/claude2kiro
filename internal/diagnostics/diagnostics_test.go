@@ -62,11 +62,31 @@ func TestTokenCheck(t *testing.T) {
 			if facts.Usable != tc.usable {
 				t.Fatalf("usable = %v, want %v", facts.Usable, tc.usable)
 			}
+			if wantLive := tc.name == "valid"; facts.Live != wantLive {
+				t.Fatalf("live = %v, want %v", facts.Live, wantLive)
+			}
 			if !strings.Contains(c.Detail, tc.wantDetail) {
 				t.Fatalf("detail %q does not contain %q", c.Detail, tc.wantDetail)
 			}
 			assertNoSecret(t, c.Detail)
 		})
+	}
+}
+
+func TestTokenLive(t *testing.T) {
+	for _, tc := range []struct {
+		expiresAt string
+		want      bool
+	}{
+		{now.Add(time.Minute).Format(time.RFC3339), true},
+		{now.Add(-time.Minute).Format(time.RFC3339), false},
+		{now.Format(time.RFC3339Nano), false},
+		{"", false},
+		{"tomorrow", false},
+	} {
+		if got := TokenLive(tc.expiresAt, now); got != tc.want {
+			t.Errorf("TokenLive(%q) = %v, want %v", tc.expiresAt, got, tc.want)
+		}
 	}
 }
 

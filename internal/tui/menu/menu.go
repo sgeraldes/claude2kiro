@@ -560,6 +560,49 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	return m, cmd
 }
 
+// creditsErrorReserved is what the credits line leaves out of the terminal
+// width: the outer box (border, padding), the status panel (border, padding)
+// and the "Credits: ⚠ " label.
+const creditsErrorReserved = 23
+
+// creditsErrorMinWidth keeps the summary readable on a very narrow terminal.
+const creditsErrorMinWidth = 20
+
+// creditsErrorSummary is the one-line form of a credits error for the status
+// panel. The translated Kiro messages run to several hundred characters
+// (explanation, fix and the raw answer), which breaks the panel border, so the
+// panel gets a short line that points to `claude2kiro doctor`. The full text
+// stays available from CreditsErrorDetail, the dashboard log and
+// `claude2kiro credits`.
+func creditsErrorSummary(err error, width int) string {
+	msg := err.Error()
+	switch {
+	case strings.HasPrefix(msg, "This token has no Kiro profile"):
+		msg = "no Kiro profile: claude2kiro doctor"
+	case strings.HasPrefix(msg, "This identity has no access to the saved Kiro profile"):
+		msg = "no Kiro access: claude2kiro doctor"
+	}
+	msg = strings.Join(strings.Fields(msg), " ")
+	width = max(width, creditsErrorMinWidth)
+	if lipgloss.Width(msg) <= width {
+		return msg
+	}
+	runes := []rune(msg)
+	for len(runes) > 0 && lipgloss.Width(string(runes))+1 > width {
+		runes = runes[:len(runes)-1]
+	}
+	return string(runes) + "…"
+}
+
+// CreditsErrorDetail is the full text of the last credits error, "" when the
+// last fetch succeeded. The status panel shows only a one-line summary.
+func (m Model) CreditsErrorDetail() string {
+	if m.credits.Error == nil {
+		return ""
+	}
+	return m.credits.Error.Error()
+}
+
 // View renders the menu
 func (m Model) View() string {
 	if m.quitting {
@@ -725,7 +768,7 @@ func (m Model) View() string {
 	} else if m.credits.Error != nil && m.tokenInfo.Present {
 		// Show error if logged in
 		statusLines = append(statusLines,
-			labelStyle.Render("Credits: ")+warnStyle.Render("⚠ "+m.credits.Error.Error()))
+			labelStyle.Render("Credits: ")+warnStyle.Render("⚠ "+creditsErrorSummary(m.credits.Error, m.width-creditsErrorReserved)))
 	} else if m.tokenInfo.Present && m.credits.LastUpdated.IsZero() {
 		// Show loading if logged in but credits not yet fetched
 		statusLines = append(statusLines,
