@@ -157,7 +157,7 @@ func TestNonStreamMalformedToolInputIsAnError(t *testing.T) {
 }
 
 // Non-streaming usage uses the streaming path's estimates: input is the
-// request body's bytes / 4, output the characters of text and tool input / 4.
+// request body's bytes / 4, output the bytes of text and tool input / 4 rounded up.
 func TestNonStreamUsageEstimatesTokensLikeStreaming(t *testing.T) {
 	text := "Hello there, this is the answer text."
 	input := `{"file_path":"some/long/path/name.go"}`
@@ -174,7 +174,23 @@ func TestNonStreamUsageEstimatesTokensLikeStreaming(t *testing.T) {
 	if want := bodyLen / 4; got.Usage.InputTokens != want {
 		t.Fatalf("input_tokens = %d, want %d (request bytes %d / 4)", got.Usage.InputTokens, want, bodyLen)
 	}
-	if want := (len(text) + len(input)) / 4; got.Usage.OutputTokens != want {
+	if want := (len(text) + len(input) + 3) / 4; got.Usage.OutputTokens != want {
 		t.Fatalf("output_tokens = %d, want %d", got.Usage.OutputTokens, want)
+	}
+}
+
+// A short answer reports at least one output token: "OK" used to report 0.
+func TestNonStreamUsageShortAnswerIsNotZero(t *testing.T) {
+	got, _ := nonStreamAnswerFor(t, `{"content":"OK"}`)
+	if got.Usage.OutputTokens != 1 {
+		t.Fatalf("output_tokens = %d, want 1 for a two-character answer", got.Usage.OutputTokens)
+	}
+}
+
+func TestEstimatedOutputTokensRoundsUp(t *testing.T) {
+	for chars, want := range map[int]int{0: 0, 1: 1, 2: 1, 3: 1, 4: 1, 5: 2, 8: 2, 9: 3} {
+		if got := estimatedOutputTokens(chars); got != want {
+			t.Errorf("estimatedOutputTokens(%d) = %d, want %d", chars, got, want)
+		}
 	}
 }

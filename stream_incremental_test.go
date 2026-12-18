@@ -431,3 +431,20 @@ func TestStreamDelayEndsWhenTheClientLeaves(t *testing.T) {
 		t.Fatalf("the handler slept %v of the streaming delay after the client left", waited)
 	}
 }
+
+// The stream's message_delta reports at least one output token for a short
+// answer: "OK" used to report 0 (bytes / 4 rounded down).
+func TestStreamShortAnswerReportsOneOutputToken(t *testing.T) {
+	streamTestSetup(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write(cwFrame(`{"content":"OK"}`))
+	})
+
+	rec := newLiveRecorder()
+	handleStreamRequestWithLogger(rec, testRequest(), logger.NewLogger(50), "sess", "req", nil)
+
+	body := rec.String()
+	if !strings.Contains(body, `"usage":{"output_tokens":1}`) {
+		t.Fatalf("message_delta should report output_tokens 1; body:\n%s", body)
+	}
+}
