@@ -5445,7 +5445,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 		sendSSEEvent(w, flusher, "message_delta", map[string]any{
 			"type":  "message_delta",
 			"delta": map[string]any{"stop_reason": translator.StopReason(), "stop_sequence": nil},
-			"usage": map[string]any{"output_tokens": outputChars / 4},
+			"usage": map[string]any{"output_tokens": estimatedOutputTokens(outputChars)},
 		}, capturedEvents)
 		sendSSEEvent(w, flusher, "message_stop", map[string]any{"type": "message_stop"}, capturedEvents)
 	} else if translator.StopReason() == "max_tokens" {
@@ -8192,7 +8192,7 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 		// The same estimates as the streaming path: characters / 4.
 		"usage": map[string]any{
 			"input_tokens":  len(cwReqBody) / 4,
-			"output_tokens": outputChars / 4,
+			"output_tokens": estimatedOutputTokens(outputChars),
 		},
 	}
 
@@ -8237,6 +8237,13 @@ func writeNonStreamJSON(w http.ResponseWriter, v any) error {
 		return err
 	}
 	return nil
+}
+
+// estimatedOutputTokens is the output usage reported to the client: characters
+// / 4, rounded up, so an answer with any text never reports 0 tokens ("OK" was
+// reported as 0 with plain integer division).
+func estimatedOutputTokens(chars int) int {
+	return (chars + 3) / 4
 }
 
 // nonStreamContentBlocks builds the content of a non-streaming answer from the
