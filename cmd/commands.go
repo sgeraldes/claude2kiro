@@ -1257,7 +1257,9 @@ type CreditsInfo struct {
 func tokenExpiredAt(token TokenData, at time.Time) bool {
 	expiresAt, err := time.Parse(time.RFC3339, token.ExpiresAt)
 	if err != nil {
-		return false
+		// An unreadable expiry is no proof the token is live, the same rule
+		// profile discovery uses (accessTokenLive in main.go).
+		return true
 	}
 	return !expiresAt.After(at)
 }
