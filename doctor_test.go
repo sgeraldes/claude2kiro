@@ -272,17 +272,28 @@ func TestDoctorStalePortFileWarns(t *testing.T) {
 // not empty, a saved profile ARN.
 func doctorHomeIdC(t *testing.T, now time.Time, arn string) {
 	t.Helper()
+	doctorHomeIdCExpiring(t, now.Add(time.Hour).Format(time.RFC3339), arn)
+}
+
+// doctorHomeIdCExpiring is doctorHomeIdC with the expiresAt written as given
+// ("" omits the field).
+func doctorHomeIdCExpiring(t *testing.T, expiresAt, arn string) {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("HOME", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	expiryField := ""
+	if expiresAt != "" {
+		expiryField = `,"expiresAt":"` + expiresAt + `"`
+	}
 	arnField := ""
 	if arn != "" {
 		arnField = `,"profileArn":"` + arn + `"`
 	}
 	writeDoctorFile(t, filepath.Join(home, ".aws", "sso", "cache", "kiro-auth-token.json"),
-		`{"accessToken":"`+doctorSecretAccess+`","refreshToken":"r","expiresAt":"`+now.Add(time.Hour).Format(time.RFC3339)+
-			`","authMethod":"IdC","provider":"Enterprise","region":"us-east-1"`+arnField+`}`)
+		`{"accessToken":"`+doctorSecretAccess+`","refreshToken":"r"`+expiryField+
+			`,"authMethod":"IdC","provider":"Enterprise","region":"us-east-1"`+arnField+`}`)
 }
 
 func TestDoctorIdCWithoutProfileWarnsAndExplainsTheCatalogueError(t *testing.T) {
@@ -361,5 +372,43 @@ func TestDoctorReportsProfileListingFailureAndMultipleProfiles(t *testing.T) {
 	tok = checkByID(t, collectDoctorReport(opts), "kiro_token")
 	if !strings.Contains(tok.Detail, "2 profile(s) (alpha, beta)") {
 		t.Errorf("multiple profiles: %s", tok.Detail)
+	}
+}
+
+// Kiro answers an expired access token with 200 and an empty list, or with 403
+// "Invalid token". A token whose expiry is missing or unreadable is not proof
+// that it is live, so doctor must not read either answer as "no profile" or
+// "no access".
+func TestDoctorUnknownExpiryIsNotProofOfALiveToken(t *testing.T) {
+	now := time.Now()
+	for _, expiresAt := range []string{"", "tomorrow"} {
+		t.Run("expiresAt="+expiresAt, func(t *testing.T) {
+			doctorHomeIdCExpiring(t, expiresAt, "")
+			opts, _ := testDoctorOptions(now)
+			opts.FetchModelIDs = func(cfg *config.Config, accessToken, profileArn string) ([]string, error) {
+				return nil, &models.StatusError{Status: 400, Body: `{"message":"Invalid profileArn."}`}
+			}
+			fetched := false
+			opts.FetchProfiles = func(accessToken string) ([]kiroProfile, error) { fetched = true; return nil, nil }
+			r := collectDoctorReport(opts)
+			if fetched {
+				t.Error("profiles were listed with a token that is not known to be live")
+			}
+			if tok := checkByID(t, r, "kiro_token"); strings.Contains(tok.Detail, "has no Kiro profile assigned") {
+				t.Errorf("claims no profile for a token of unknown expiry: %s", tok.Detail)
+			}
+		})
+
+		t.Run("403 with ARN, expiresAt="+expiresAt, func(t *testing.T) {
+			doctorHomeIdCExpiring(t, expiresAt, doctorSecretArn)
+			opts, _ := testDoctorOptions(now)
+			opts.FetchModelIDs = func(cfg *config.Config, accessToken, profileArn string) ([]string, error) {
+				return nil, &models.StatusError{Status: 403, Body: `{"message":"Invalid token"}`}
+			}
+			cat := checkByID(t, collectDoctorReport(opts), "model_catalog")
+			if strings.Contains(cat.Detail, "no access to") {
+				t.Errorf("claims no access for a token of unknown expiry: %s", cat.Detail)
+			}
+		})
 	}
 }

@@ -1252,18 +1252,6 @@ type CreditsInfo struct {
 	Error            error
 }
 
-// tokenExpiredAt reports whether the access token had expired at the given
-// time. A token with no readable expiry is not reported as expired.
-func tokenExpiredAt(token TokenData, at time.Time) bool {
-	expiresAt, err := time.Parse(time.RFC3339, token.ExpiresAt)
-	if err != nil {
-		// An unreadable expiry is no proof the token is live, the same rule
-		// profile discovery uses (accessTokenLive in main.go).
-		return true
-	}
-	return !expiresAt.After(at)
-}
-
 // GetCreditsInfo fetches credit information from Kiro API
 func GetCreditsInfo() CreditsInfo {
 	token, err := GetToken()
@@ -1315,7 +1303,7 @@ func GetCreditsInfo() CreditsInfo {
 		kiroCtx := diagnostics.KiroContext{
 			AuthMethod: token.AuthMethod,
 			ProfileArn: token.ProfileArn,
-			TokenValid: !tokenExpiredAt(token, requestedAt),
+			TokenValid: diagnostics.TokenLive(token.ExpiresAt, requestedAt),
 		}
 		return CreditsInfo{Error: errors.New(diagnostics.TranslateKiroError(kiroCtx, resp.StatusCode, bodyPreview))}
 	}

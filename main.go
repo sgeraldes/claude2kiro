@@ -2248,11 +2248,10 @@ func (d profileDiscovery) Notice(startUrl string) string {
 	return ""
 }
 
-// accessTokenLive reports whether the access token is known to be unexpired.
-// A missing or unreadable expiry is not proof, so it counts as not live.
+// accessTokenLive reports whether the access token is known to be unexpired
+// (diagnostics.TokenLive, the rule doctor and the credits line share).
 func accessTokenLive(token TokenData, now time.Time) bool {
-	expiresAt, err := time.Parse(time.RFC3339, token.ExpiresAt)
-	return err == nil && expiresAt.After(now)
+	return diagnostics.TokenLive(token.ExpiresAt, now)
 }
 
 // requestProfileArn is the profileArn a request made with token carries.

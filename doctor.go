@@ -111,7 +111,7 @@ func collectDoctorReport(opts doctorOptions) diagnostics.Report {
 		return renewed, renewedFacts
 	}
 	check, facts := tokenCheck(profile.Active(), "Kiro token", false)
-	if !opts.Offline && facts.Usable && facts.AuthMethod == "IdC" && facts.ProfileArn == "" && opts.FetchProfiles != nil {
+	if !opts.Offline && facts.Live && facts.AuthMethod == "IdC" && facts.ProfileArn == "" && opts.FetchProfiles != nil {
 		check.Detail += "; " + doctorProfilesResult(opts, facts)
 	}
 	add(check)
@@ -155,7 +155,7 @@ func doctorCatalogCheck(opts doctorOptions, cfg *config.Config, facts diagnostic
 func explainCatalogError(err error, facts diagnostics.TokenFacts) error {
 	var statusErr *models.StatusError
 	if errors.As(err, &statusErr) {
-		ctx := diagnostics.KiroContext{AuthMethod: facts.AuthMethod, ProfileArn: facts.ProfileArn, TokenValid: facts.Usable}
+		ctx := diagnostics.KiroContext{AuthMethod: facts.AuthMethod, ProfileArn: facts.ProfileArn, TokenValid: facts.Live}
 		raw := fmt.Sprintf("status %d: %s", statusErr.Status, statusErr.Body)
 		if msg := diagnostics.TranslateKiroError(ctx, statusErr.Status, statusErr.Body); msg != raw {
 			return errors.New(redact(msg, facts.AccessToken))
