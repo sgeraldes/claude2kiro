@@ -578,9 +578,9 @@ func creditsErrorSummary(err error, width int) string {
 	msg := err.Error()
 	switch {
 	case strings.HasPrefix(msg, "This token has no Kiro profile"):
-		msg = "no Kiro profile: run `claude2kiro doctor`"
+		msg = "no Kiro profile: claude2kiro doctor"
 	case strings.HasPrefix(msg, "This identity has no access to the saved Kiro profile"):
-		msg = "no access to the saved Kiro profile: run `claude2kiro doctor`"
+		msg = "no Kiro access: claude2kiro doctor"
 	}
 	msg = strings.Join(strings.Fields(msg), " ")
 	width = max(width, creditsErrorMinWidth)

@@ -36,10 +36,8 @@ func TestCreditsErrorFitsThePanelAndKeepsTheFullTextAvailable(t *testing.T) {
 			}
 			if strings.Contains(line, "Credits:") {
 				found = true
-				want := "no Kiro profile: run `claude2kiro doctor`"
-				if width < 80 {
-					want = "no Kiro profile" // cut to the width, ending in an ellipsis
-				}
+				// The hint fits whole even at the narrowest width tested.
+				want := "no Kiro profile: claude2kiro doctor"
 				if !strings.Contains(line, want) {
 					t.Errorf("width %d: credits line lacks %q: %q", width, want, line)
 				}
@@ -75,7 +73,7 @@ func TestCreditsErrorSummaryTruncatesOtherErrorsToTheWidth(t *testing.T) {
 		t.Errorf("summary spans lines: %q", got)
 	}
 	noAccess := errors.New("This identity has no access to the saved Kiro profile: the Kiro subscription is missing or you signed in with another account. Fix.")
-	if got := creditsErrorSummary(noAccess, 80); got != "no access to the saved Kiro profile: run `claude2kiro doctor`" {
+	if got := creditsErrorSummary(noAccess, 80); got != "no Kiro access: claude2kiro doctor" {
 		t.Errorf("no-access summary = %q", got)
 	}
 }
