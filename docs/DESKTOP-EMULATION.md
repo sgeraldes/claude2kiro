@@ -381,6 +381,18 @@ documenta, sin tocar la autenticación de Desktop ni las cuentas reales.
 | Milestone 8 | Evaluación de (d): medir si Desktop en 1p respeta un `ANTHROPIC_BASE_URL` local en las sesiones de Code | Decisión de Sebastián. Independiente del resto |
 | Milestone 9 | `doctor` revisa la entrada ampliada, `docs\USAGE.md` actualizado, release | Milestones 3 a 7 |
 
+## Decisión de Sebastián (24-dic-2026)
+
+- Camino: (a) y (b), más la evaluación de (d). El Milestone 8 pasa de opcional a parte del plan.
+- (c) queda descartado.
+- Medición del Milestone 2: se prepara todo lo que no necesita cerrar Desktop y se le avisa a
+  Sebastián antes de cerrarlo.
+
+Orden de trabajo que sale de esa decisión: el Milestone 4 empieza primero porque no depende de
+Desktop. El Milestone 8 necesita leer las banderas de la sesión de 1p. Una búsqueda de los tres
+identificadores en los `.json` de `%APPDATA%\Claude` no devolvió líneas [máquina], así que hay que
+buscarlas en el almacenamiento de la interfaz o medirlo con una sesión de Code de prueba.
+
 ## Qué falta comprobar
 
 - Todo el comportamiento de 3p en la versión 19 sale del código y de la documentación. No hubo un
