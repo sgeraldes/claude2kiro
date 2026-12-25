@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -75,19 +77,37 @@ func TestReasoningHistoryMaxBytesDefaultsTo4MiBAndZeroStaysZero(t *testing.T) {
 }
 
 func TestToolSearchDefaultsOnAndCanBeTurnedOff(t *testing.T) {
-	// A config file written before the setting existed keeps the default.
-	cfg := Default()
-	if err := yaml.Unmarshal([]byte("advanced:\n  stable_conversation_id: true\n"), cfg); err != nil {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	path, err := savePath()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Advanced.ToolSearch {
-		t.Fatal("a file without tool_search must keep it on")
-	}
-	if err := yaml.Unmarshal([]byte("advanced:\n  tool_search: false\n"), cfg); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Advanced.ToolSearch {
-		t.Fatal("tool_search: false must turn it off")
+	for _, tc := range []struct {
+		name, file string
+		want       bool
+	}{
+		// A config file written before the setting existed keeps the default.
+		{"a file without the key", "advanced:\n  history_recent_turns: 7\n", true},
+		{"tool_search: false", "advanced:\n  history_recent_turns: 7\n  tool_search: false\n", false},
+	} {
+		if err := os.WriteFile(path, []byte(tc.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Advanced.HistoryRecentTurns != 7 {
+			t.Fatalf("%s: Load() did not read %s", tc.name, path)
+		}
+		if cfg.Advanced.ToolSearch != tc.want {
+			t.Errorf("%s: tool search = %v, want %v", tc.name, cfg.Advanced.ToolSearch, tc.want)
+		}
 	}
 }
 

@@ -119,6 +119,71 @@ func TestToolLimitAppliesAfterTheDeferredFilter(t *testing.T) {
 	}
 }
 
+// With a cache point after every tool, deferred tools take none of the entries
+// the limit allows.
+func TestToolSearchWithAggressiveCachePoints(t *testing.T) {
+	withToolSearch(t, true).Advanced.AggressiveCachePoints = true
+	var tools []string
+	for i := range 90 {
+		tools = append(tools, toolJSON(fmt.Sprintf("Deferred%d", i), true), toolJSON(fmt.Sprintf("Real%d", i), false))
+	}
+	cw := buildCodeWhispererRequest(toolSearchRequest(t, tools, noToolsUsed), TokenData{})
+	entries := cw.ConversationState.CurrentMessage.UserInputMessage.UserInputMessageContext.Tools
+	if len(entries) != 85 || cw.deferredTools != 90 {
+		t.Fatalf("entries = %d, deferred = %d, want 85 and 90", len(entries), cw.deferredTools)
+	}
+	for i, e := range entries {
+		if i%2 == 1 {
+			if e.CachePoint == nil {
+				t.Errorf("entry %d is not a cache point", i)
+			}
+		} else if e.ToolSpecification == nil || e.ToolSpecification.Name != fmt.Sprintf("Real%d", i/2) {
+			t.Errorf("entry %d = %+v, want Real%d", i, e.ToolSpecification, i/2)
+		}
+	}
+}
+
+// A reference names a tool as the client does, so it loads a tool whose name
+// Kiro gets shortened.
+func TestToolSearchLoadsAToolWithALongName(t *testing.T) {
+	withToolSearch(t, true)
+	long := "mcp__" + strings.Repeat("long_server_name_", 5) + "tool"
+	messages := strings.ReplaceAll(loadedNow, `"Loaded"`, fmt.Sprintf("%q", long))
+	got := sentToolNames(buildCodeWhispererRequest(toolSearchRequest(t, []string{toolJSON(long, true)}, messages), TokenData{}))
+	if want := []string{sanitizeToolName(long)}; len(long) <= maxToolNameLen || !slices.Equal(got, want) {
+		t.Fatalf("tools sent = %v, want %v", got, want)
+	}
+}
+
+// A tool the model called only in an exchange the client never saw is sent: the
+// history Kiro gets contains the call.
+func TestToolSearchKeepsAToolCalledInARecoveredTurn(t *testing.T) {
+	for _, recovered := range []bool{true, false} {
+		withRecoveredStore(t)
+		log := &bodyLog{}
+		backend, _ := stepBackend(log, answerWith(`{"content":"ok"}`))
+		streamTestSetup(t, backend)
+		cfg := *config.Get()
+		cfg.Advanced.ToolSearch = true
+		withConfig(t, &cfg)
+
+		req := toolSearchRequest(t, []string{toolJSON("CutTool", true), toolJSON("Read", false)},
+			`[{"role":"user","content":"hi"},{"role":"assistant","content":"Done."},{"role":"user","content":"go on"}]`)
+		req.Metadata = map[string]any{"user_id": "user_x_session_ce40736e-1347-467a-9cce-181e245edd92"}
+		if recovered {
+			recoveredTurns.put(recoveryKeys(recoveryScope(req), nil, "Done."), recoveredExchange{
+				Turns: recoveryTurns("", []*heldTool{{id: "tu_cut", name: "CutTool"}}, false, false),
+			})
+		}
+		handleStreamRequestWithLogger(newLiveRecorder(), req, logger.NewLogger(50), "sess", "req", nil)
+
+		sent := log.all()[0]
+		if got := strings.Contains(sent, `"toolSpecification":{"name":"CutTool"`); got != recovered {
+			t.Errorf("recovered turn %v: CutTool definition sent = %v; body: %s", recovered, got, sent)
+		}
+	}
+}
+
 // Kiro gets the result of a ToolSearch call as text, one line per tool, in the
 // current message, in the history and in none_text mode, switch on or off.
 func TestToolReferencesBecomeText(t *testing.T) {
@@ -162,27 +227,37 @@ func TestToolReferencesKeepTheirPlaceAmongText(t *testing.T) {
 }
 
 // The whole path: the body as Claude Code sends it, through the mux, to the
-// backend and the log.
+// backend and the log, streaming or not, with full and compact tools.
 func TestToolSearchEndToEnd(t *testing.T) {
-	log := &bodyLog{}
-	backend, _ := stepBackend(log, answerWith(`{"content":"ok"}`))
-	streamTestSetup(t, backend)
-	cfg := *config.Get()
-	cfg.Advanced.ToolSearch = true
-	withConfig(t, &cfg)
+	for _, stream := range []bool{true, false} {
+		for _, mode := range []string{"full", "compact"} {
+			t.Run(fmt.Sprintf("stream %v, %s", stream, mode), func(t *testing.T) {
+				log := &bodyLog{}
+				backend, _ := stepBackend(log, answerWith(`{"content":"ok"}`))
+				streamTestSetup(t, backend)
+				cfg := *config.Get()
+				cfg.Advanced.ToolSearch = true
+				cfg.Advanced.ToolMode = mode
+				withConfig(t, &cfg)
 
-	body := `{"model":"claude-sonnet-4-5","max_tokens":10,"stream":true,"tools":[` +
-		toolJSON("HiddenTool", true) + "," + toolJSON("Read", false) + `],"messages":` + noToolsUsed + `}`
-	lg := logger.NewLogger(50)
-	rec := httptest.NewRecorder()
-	buildServerMux(lg).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body)))
+				body := fmt.Sprintf(`{"model":"claude-sonnet-4-5","max_tokens":10,"stream":%v,"tools":[%s,%s],"messages":%s}`,
+					stream, toolJSON("HiddenTool", true), toolJSON("Read", false), noToolsUsed)
+				lg := logger.NewLogger(50)
+				rec := httptest.NewRecorder()
+				buildServerMux(lg).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body)))
 
-	bodies := log.all()
-	sent := bodies[len(bodies)-1]
-	if strings.Contains(sent, "HiddenTool") || !strings.Contains(sent, `"name":"Read"`) {
-		t.Fatalf("the backend must get Read only; body: %s", sent)
-	}
-	if !loggedLine(lg, logger.LogTypeInf, "Request convId=", " tools=1 ", "deferredTools=1") {
-		t.Fatalf("no request line with deferredTools=1; entries: %+v", lg.GetEntries())
+				bodies := log.all()
+				if len(bodies) == 0 {
+					t.Fatalf("the backend got no request; answer: %s", rec.Body.String())
+				}
+				sent := bodies[len(bodies)-1]
+				if strings.Contains(sent, "HiddenTool") || !strings.Contains(sent, `"name":"Read"`) {
+					t.Fatalf("the backend must get Read only; body: %s", sent)
+				}
+				if !loggedLine(lg, logger.LogTypeInf, "convId=", " tools=1 ", "deferredTools=1") {
+					t.Fatalf("no request line with deferredTools=1; entries: %+v", lg.GetEntries())
+				}
+			})
+		}
 	}
 }
