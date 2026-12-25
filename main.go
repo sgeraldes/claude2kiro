@@ -4149,7 +4149,6 @@ func parseAnthropicSSE(body []byte) []AnthropicSSEEvent {
 	return events
 }
 
-// forwardToAnthropic forwards a request directly to Anthropic API as a TRUE bypass proxy
 // extractAnthropicTextPreview extracts the first N characters of text from an Anthropic SSE response
 func extractAnthropicTextPreview(sseResponse string, maxLen int) string {
 	// Parse SSE format looking for content_block_delta events with text
@@ -4185,9 +4184,10 @@ func extractAnthropicTextPreview(sseResponse string, maxLen int) string {
 	return fullText
 }
 
-// Copies ALL headers from the original request unchanged
-func forwardToAnthropic(originalReq *http.Request, body []byte) (*http.Response, error) {
-	req, err := http.NewRequest("POST", "https://api.anthropic.com/v1/messages", bytes.NewReader(body))
+// forwardToAnthropic posts body to path at the Anthropic API as a TRUE bypass
+// proxy: it copies ALL headers from the original request unchanged.
+func forwardToAnthropic(originalReq *http.Request, path string, body []byte) (*http.Response, error) {
+	req, err := http.NewRequest("POST", "https://api.anthropic.com"+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -4293,7 +4293,12 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 		}
 
 		// Read request body
-		body, err := io.ReadAll(r.Body)
+		body, err := readRequestBody(w, r)
+		if isTooLarge(err) {
+			lg.LogError(tooLargeMessage())
+			writeNonStreamError(w, lg, http.StatusRequestEntityTooLarge, "request_too_large", tooLargeMessage())
+			return
+		}
 		if err != nil {
 			lg.LogError(fmt.Sprintf("Failed to read request body: %v", err))
 			http.Error(w, fmt.Sprintf("Failed to read request body: %v", err), http.StatusInternalServerError)
@@ -4334,7 +4339,7 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 
 		if cfg.Advanced.AnthropicDirect {
 			// Anthropic Direct Mode: forward request unchanged to Anthropic
-			resp, err := forwardToAnthropic(r, body)
+			resp, err := forwardToAnthropic(r, "/v1/messages", body)
 			if err != nil {
 				lg.LogError(fmt.Sprintf("[ANTHROPIC DIRECT] Forward failed: %v", err))
 				http.Error(w, fmt.Sprintf("Anthropic forward failed: %v", err), http.StatusBadGateway)
@@ -4342,12 +4347,12 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 			}
 			defer resp.Body.Close()
 
-			// Copy ALL response headers
-			maps.Copy(w.Header(), resp.Header)
-			w.WriteHeader(resp.StatusCode)
-
 			// Check if this is a streaming response (SSE)
 			if resp.Header.Get("Content-Type") == "text/event-stream" {
+				// Copy ALL response headers
+				maps.Copy(w.Header(), resp.Header)
+				w.WriteHeader(resp.StatusCode)
+
 				// Read full response body to parse SSE events
 				respBody, err := io.ReadAll(resp.Body)
 				if err != nil {
@@ -4387,22 +4392,21 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 				}
 				lg.LogResponseWithBody(resp.StatusCode, r.URL.Path, time.Since(startTime), preview, string(respBody), sessionID, fullUUID, reqResult.RequestID, reqResult.SeqNum)
 			} else {
-				// Non-streaming: decompress and read entire body
-				respBody, err := decompressResponse(resp)
+				// Non-streaming: the client gets the body as it came
+				respBody, err := relayAnthropicResponse(w, resp)
 				if err != nil {
-					lg.LogError(fmt.Sprintf("[ANTHROPIC DIRECT] Decompression failed: %v", err))
-					http.Error(w, "Failed to decompress response", http.StatusInternalServerError)
+					lg.LogError(fmt.Sprintf("[ANTHROPIC DIRECT] %v", err))
+					http.Error(w, err.Error(), http.StatusBadGateway)
 					return
 				}
-				io.Copy(w, bytes.NewReader(respBody))
 
 				// Log response with preview and full body
 				duration := time.Since(startTime)
-				preview := string(respBody)
+				preview := respBody
 				if len(preview) > 200 {
 					preview = preview[:200] + "..."
 				}
-				lg.LogResponseWithBody(resp.StatusCode, r.URL.Path, duration, preview, string(respBody), sessionID, fullUUID, reqResult.RequestID, reqResult.SeqNum)
+				lg.LogResponseWithBody(resp.StatusCode, r.URL.Path, duration, preview, respBody, sessionID, fullUUID, reqResult.RequestID, reqResult.SeqNum)
 			}
 			return
 		}
@@ -4515,7 +4519,7 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 		}
 	})
 
-	mux.HandleFunc("/v1/messages/count_tokens", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(countTokensPath, func(w http.ResponseWriter, r *http.Request) {
 		handleCountTokens(w, r, lg)
 	})
 

@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // Tool search: Claude Code marks tools it has not loaded yet with
 // defer_loading and gives the model a ToolSearch tool to load them. The result
@@ -14,13 +17,34 @@ import "strings"
 func withoutDeferredTools(tools []AnthropicTool, messages []AnthropicRequestMessage) (kept []AnthropicTool, deferred int) {
 	loaded := loadedToolNames(messages)
 	for _, tool := range tools {
-		if tool.DeferLoading && !loaded[tool.Name] {
+		if notLoaded(tool, loaded) {
 			deferred++
 			continue
 		}
 		kept = append(kept, tool)
 	}
 	return kept, deferred
+}
+
+// notLoaded reports whether tool is deferred and not among the loaded names.
+func notLoaded(tool AnthropicTool, loaded map[string]bool) bool {
+	return tool.DeferLoading && !loaded[tool.Name]
+}
+
+// deferredToolBytes is how many bytes of a request's JSON are the tools that
+// withoutDeferredTools would leave out, each with its comma.
+func deferredToolBytes(tools []json.RawMessage, messages []AnthropicRequestMessage) int {
+	loaded := loadedToolNames(messages)
+	bytes := 0
+	for _, raw := range tools {
+		var tool AnthropicTool
+		// A tool that does not decode is counted: it only makes the estimate
+		// higher.
+		if err := json.Unmarshal(raw, &tool); err == nil && notLoaded(tool, loaded) {
+			bytes += len(raw) + 1
+		}
+	}
+	return bytes
 }
 
 // loadedToolNames are the names of the tools that messages reference in a tool

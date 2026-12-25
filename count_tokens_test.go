@@ -51,6 +51,83 @@ func TestCountTokensEstimatesFromTheBody(t *testing.T) {
 	}
 }
 
+// Deferred tools never reach Kiro, so they do not count until they are loaded.
+func TestCountTokensLeavesOutDeferredTools(t *testing.T) {
+	read, hidden := toolJSON("Read", false), toolJSON("Hidden", true)
+	loaded, also := toolJSON("Loaded", true), toolJSON("Also", true)
+	body := func(messages string, tools ...string) string {
+		return `{"model":"claude-sonnet-4-5","tools":[` + strings.Join(tools, ",") + `],"messages":` + messages + `}`
+	}
+	for _, tc := range []struct {
+		name          string
+		on            bool
+		body, counted string
+	}{
+		{"switch on", true, body(noToolsUsed, hidden, read, loaded), body(noToolsUsed, read)},
+		{"switch on, loaded by a reference", true, body(loadedNow, hidden, read, loaded, also), body(loadedNow, read, loaded, also)},
+		{"switch off", false, body(noToolsUsed, hidden, read, loaded), body(noToolsUsed, hidden, read, loaded)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withToolSearch(t, tc.on)
+			rec := httptest.NewRecorder()
+			handleCountTokens(rec, httptest.NewRequest(http.MethodPost, countTokensPath, strings.NewReader(tc.body)), logger.NewLogger(10))
+			var got map[string]int
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decode %q: %v", rec.Body.String(), err)
+			}
+			if want := len(tc.counted) / 4; got["input_tokens"] != want {
+				t.Fatalf("input_tokens = %d, want %d", got["input_tokens"], want)
+			}
+		})
+	}
+}
+
+// A count shows in the dashboard as a request and its response. A nil logger,
+// which the other handlers accept, does not panic.
+func TestCountTokensIsLogged(t *testing.T) {
+	withToolSearch(t, true)
+	const body = `{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hello there"}]}`
+	lg := logger.NewLogger(10)
+	for _, l := range []*logger.Logger{lg, nil} {
+		for _, b := range []string{body, `{"model":`} {
+			handleCountTokens(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, countTokensPath, strings.NewReader(b)), l)
+		}
+	}
+	var req, res *logger.LogEntry
+	for _, e := range lg.GetEntries() {
+		switch e.Type {
+		case logger.LogTypeReq:
+			req = &e
+		case logger.LogTypeRes:
+			res = &e
+		}
+	}
+	if req == nil || res == nil {
+		t.Fatalf("want a request and a response entry, got %+v", lg.GetEntries())
+	}
+	if req.Path != countTokensPath || res.Path != countTokensPath || res.RequestID != req.RequestID || res.Status != http.StatusOK {
+		t.Errorf("request %+v and response %+v do not match", req, res)
+	}
+	if !strings.Contains(res.Body, `"input_tokens"`) {
+		t.Errorf("response body = %q, want the count", res.Body)
+	}
+}
+
+func TestCountTokensAnswersCORS(t *testing.T) {
+	withToolSearch(t, true)
+	rec := httptest.NewRecorder()
+	handleCountTokens(rec, httptest.NewRequest(http.MethodOptions, countTokensPath, nil), logger.NewLogger(10))
+	if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Methods") != "POST, OPTIONS" {
+		t.Errorf("preflight = %d with methods %q, want 204 with POST, OPTIONS", rec.Code, rec.Header().Get("Access-Control-Allow-Methods"))
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "*" {
+		t.Errorf("preflight Access-Control-Allow-Origin = %q, want *", got)
+	}
+	if got := countTokens(t, http.MethodPost, `{"model":"m","messages":[{"role":"user","content":"hi"}]}`).Header().Get("Access-Control-Allow-Origin"); got != "*" {
+		t.Errorf("answer Access-Control-Allow-Origin = %q, want *", got)
+	}
+}
+
 func TestCountTokensErrors(t *testing.T) {
 	const valid = `{"model":"m","messages":[{"role":"user","content":"hi"}]}`
 	for _, tc := range []struct {
