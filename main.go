@@ -4517,6 +4517,10 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 		}
 	})
 
+	mux.HandleFunc("/v1/messages/count_tokens", func(w http.ResponseWriter, r *http.Request) {
+		handleCountTokens(w, r, lg)
+	})
+
 	// Model discovery endpoint (used by Claude Desktop's gateway model picker,
 	// which GETs /v1/models at launch to auto-populate the model list). Serves
 	// the live Kiro catalog in Anthropic Models API shape. The `id` of each
