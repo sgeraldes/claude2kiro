@@ -74,6 +74,23 @@ func TestReasoningHistoryMaxBytesDefaultsTo4MiBAndZeroStaysZero(t *testing.T) {
 	}
 }
 
+func TestToolSearchDefaultsOnAndCanBeTurnedOff(t *testing.T) {
+	// A config file written before the setting existed keeps the default.
+	cfg := Default()
+	if err := yaml.Unmarshal([]byte("advanced:\n  stable_conversation_id: true\n"), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Advanced.ToolSearch {
+		t.Fatal("a file without tool_search must keep it on")
+	}
+	if err := yaml.Unmarshal([]byte("advanced:\n  tool_search: false\n"), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Advanced.ToolSearch {
+		t.Fatal("tool_search: false must turn it off")
+	}
+}
+
 func TestAuthFallbackProfilesParseAndDefaultEmpty(t *testing.T) {
 	if got := Default().Auth.FallbackProfiles; len(got) != 0 {
 		t.Fatalf("default fallback profiles must be empty, got %v", got)

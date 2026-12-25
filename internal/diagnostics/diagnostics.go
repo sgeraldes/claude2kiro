@@ -346,6 +346,10 @@ func RequestSettingsCheck(adv config.AdvancedConfig) Check {
 		parts = append(parts, "interrupted tool recovery off")
 		changed = append(changed, "interrupted_tool_recovery")
 	}
+	if !adv.ToolSearch {
+		parts = append(parts, "tool search off")
+		changed = append(changed, "tool_search")
+	}
 	if adv.ComparisonMode || adv.AnthropicDirect {
 		parts = append(parts, "Anthropic comparison/direct mode on")
 		changed = append(changed, "comparison_mode/anthropic_direct")

@@ -173,11 +173,13 @@ func TestRequestSettingsCheck(t *testing.T) {
 	changed.ToolMode = "compact"
 	changed.StableConversationID = false
 	changed.ThinkingMode = config.ThinkingModeBackend
+	changed.InterruptedToolRecovery = false
+	changed.ToolSearch = false
 	c = RequestSettingsCheck(changed)
 	if c.Severity != SeverityWarn {
 		t.Fatalf("changed settings must warn: %+v", c)
 	}
-	for _, want := range []string{"history recent (3 turns)", "tools compact", "thinking backend", "history_mode", "tool_mode", "stable_conversation_id", "thinking_mode"} {
+	for _, want := range []string{"history recent (3 turns)", "tools compact", "thinking backend", "history_mode", "tool_mode", "stable_conversation_id", "thinking_mode", "interrupted tool recovery off", "interrupted_tool_recovery", "tool search off", "tool_search"} {
 		if !strings.Contains(c.Detail, want) {
 			t.Fatalf("detail %q lacks %q", c.Detail, want)
 		}

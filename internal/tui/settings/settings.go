@@ -850,6 +850,19 @@ func (m *Model) loadSettings() {
 				DetailedDesc:     "Kiro ends a response after about 240 s without output, which breaks a tool call whose input (a large file) takes longer to write; a tool call can also hit the model's output limit. On: the proxy never passes an incomplete tool call to the client. It answers it with a failed tool result telling the model to split the work, asks Kiro again in the same conversation and streams the new answer as the rest of the same message, at most 3 times per response, as Kiro's own client does. That exchange goes to Kiro only and is put back into the history of later requests. Off: such a response fails as an error.",
 			},
 		},
+		{
+			Key:         "advanced.tool_search",
+			Label:       "Tool Search",
+			Description: "Send deferred tools only once they are loaded",
+			Type:        TypeToggle,
+			Value:       boolToString(m.config.Advanced.ToolSearch),
+			ExtendedHelp: ExtendedHelp{
+				DefaultValue:     "true",
+				RecommendedValue: "true",
+				Sensitive:        false,
+				DetailedDesc:     "Claude Code marks the tools it has not loaded yet (most MCP tools) and gives the model a ToolSearch tool to load them. On: the proxy leaves a marked tool out of the request until a ToolSearch result names it or the model has called it, so requests are smaller and the tool limit counts only tools in use. Off: every tool goes to Kiro with its full definition, and the ones past the tool limit are dropped.",
+			},
+		},
 	}
 }
 
@@ -1020,6 +1033,8 @@ func (m *Model) applySetting(s Setting) {
 		}
 	case "advanced.interrupted_tool_recovery":
 		m.config.Advanced.InterruptedToolRecovery = stringToBool(s.Value)
+	case "advanced.tool_search":
+		m.config.Advanced.ToolSearch = stringToBool(s.Value)
 	}
 }
 

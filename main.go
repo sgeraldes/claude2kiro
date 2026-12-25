@@ -147,6 +147,8 @@ type AnthropicTool struct {
 	Description  string         `json:"description"`
 	InputSchema  map[string]any `json:"input_schema"`
 	CacheControl map[string]any `json:"cache_control,omitempty"`
+	// DeferLoading marks a tool the client has not loaded yet (tool_search.go).
+	DeferLoading bool `json:"defer_loading,omitempty"`
 }
 
 // InputSchema represents the tool input schema structure
@@ -405,15 +407,7 @@ func toolResultText(content any) string {
 	case string:
 		return v
 	case []any:
-		var texts []string
-		for _, item := range v {
-			if m, ok := item.(map[string]any); ok {
-				if textVal, ok := m["text"].(string); ok {
-					texts = append(texts, textVal)
-				}
-			}
-		}
-		return strings.Join(texts, "\n")
+		return strings.Join(toolResultTexts(v), "\n")
 	default:
 		return ""
 	}
@@ -495,12 +489,8 @@ func getMessageToolResults(content any) []ToolResult {
 		case string:
 			tr.Content = []ToolResultContent{{Text: c}}
 		case []any:
-			for _, item := range c {
-				if itemMap, ok := item.(map[string]any); ok {
-					if text, ok := itemMap["text"].(string); ok {
-						tr.Content = append(tr.Content, ToolResultContent{Text: text})
-					}
-				}
+			for _, text := range toolResultTexts(c) {
+				tr.Content = append(tr.Content, ToolResultContent{Text: text})
 			}
 		}
 		if tr.Content == nil {
@@ -573,6 +563,9 @@ type CodeWhispererRequest struct {
 	// recoveredTurns counts the recovered exchanges put back into the
 	// history (recovery.go). Not sent.
 	recoveredTurns int
+	// deferredTools counts the tools left out because the client has not
+	// loaded them (tool_search.go). Not sent.
+	deferredTools int
 }
 
 // AdditionalModelRequestFields carries model-specific options in the current
@@ -2012,7 +2005,7 @@ func requestMetricsSummary(cwReq CodeWhispererRequest, reqBytes int, cfg *config
 	}
 
 	return fmt.Sprintf(
-		"Request convId=%s model=%s reqBytes=%d approxInputTokens=%d historyLen=%d tools=%d toolResults=%d contentChars=%d toolResultChars=%d historyMode=%s toolMode=%s aggressiveCachePoints=%v reasoningAttached=%d reasoningBytes=%d recoveredTurns=%d",
+		"Request convId=%s model=%s reqBytes=%d approxInputTokens=%d historyLen=%d tools=%d toolResults=%d contentChars=%d toolResultChars=%d historyMode=%s toolMode=%s aggressiveCachePoints=%v reasoningAttached=%d reasoningBytes=%d recoveredTurns=%d deferredTools=%d",
 		convID,
 		current.ModelId,
 		reqBytes,
@@ -2028,6 +2021,7 @@ func requestMetricsSummary(cwReq CodeWhispererRequest, reqBytes int, cfg *config
 		cwReq.reasoning.turns,
 		cwReq.reasoning.bytes,
 		cwReq.recoveredTurns,
+		cwReq.deferredTools,
 	)
 }
 
@@ -2324,6 +2318,10 @@ func buildCodeWhispererRequest(anthropicReq AnthropicRequest, token TokenData) C
 	if len(anthropicReq.Tools) > 0 && toolMode != "none_text" {
 		var tools []CodeWhispererTool
 		toolsToProcess := anthropicReq.Tools
+		if cfg.Advanced.ToolSearch {
+			// Before the limit below, so deferred tools never push a real one out.
+			toolsToProcess, cwReq.deferredTools = withoutDeferredTools(toolsToProcess, anthropicReq.Messages)
+		}
 		if len(toolsToProcess) > maxTools {
 			// Silently truncate - logged by caller if logger is available
 			toolsToProcess = toolsToProcess[:maxTools]
