@@ -182,7 +182,7 @@ gateway. Anthropic publica lo que el gateway tiene que cumplir. [doc] gateway-re
 | API de Messages | Todo | Cumple [máquina] `buildServerMux` |
 | Reenviar `cache_control` | Cada turno paga el contexto entero | Lo traduce a `cachePoint` de Kiro [máquina] `main.go:2361` |
 | Streaming sin buffer, con `ping` | La compactación se corta a los cinco minutos | Tiene keep-alive [máquina] `stream_keepalive.go`. Falta medirlo contra Desktop |
-| Objeto `usage` completo, con `cache_creation_input_tokens` y `cache_read_input_tokens` | La sesión cuenta mal y no compacta a tiempo | Cumple [máquina] `usageObject` en `main.go`. `input_tokens` sale del porcentaje de contexto que informa Kiro por el límite del catálogo; sin ese dato se estima por bytes. Medido el 25-dic-2026 con un pedido real: el porcentaje es relativo a ese límite (ver Resultados). Los dos campos de caché van en 0 porque Kiro no informa el uso de caché |
+| Objeto `usage` completo, con `cache_creation_input_tokens` y `cache_read_input_tokens` | La sesión cuenta mal y no compacta a tiempo | Cumple [máquina] `usageObject` en `main.go`. `input_tokens` sale del porcentaje de contexto que informa Kiro por el límite del catálogo; sin ese dato se estima por bytes. Medido el 24-dic-2026 con un pedido real: el porcentaje es relativo a ese límite (ver Resultados). Los dos campos de caché van en 0 porque Kiro no informa el uso de caché |
 | Errores del proveedor sin cambios | No se recupera de un contexto excedido ni de bloques de thinking rechazados | El de contexto excedido empieza con `prompt is too long` [máquina] `contextTooLongMessage` en `main.go`. El resto, a revisar |
 | Cabecera de contexto de 1M | Modelos marcados con 1M | A revisar |
 | Contenido del pedido sin cambios | Modelos con thinking preservado | El proxy traduce a otro formato. A revisar con `reasoning_history.go` |
@@ -357,7 +357,7 @@ _CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL:"1",CLAUDE_CODE_BLANK_LAUNCH_ENV:"1"}
 - Daría todas las funciones de 1p en la aplicación, con la inferencia de Code en Kiro.
 - Chat y Cowork seguirían consumiendo la suscripción de Anthropic de la cuenta con sesión iniciada.
 - Depende de tres banderas que decide el servidor (`2099870824`, `4186957959`, `3798010707`) y de
-  Claude Code 2.1.349 o posterior. [código] @37270824. En la cuenta activa el 25-dic-2026 la
+  Claude Code 2.1.349 o posterior. [código] @37270824. En la cuenta activa el 24-dic-2026 la
   primera está apagada y las otras dos no existen (ver Resultados). [máquina]
 - Suplantación de servicios de Anthropic: ninguna. Es configuración de Claude Code.
 
@@ -389,11 +389,10 @@ documenta, sin tocar la autenticación de Desktop ni las cuentas reales.
   Sebastián antes de cerrarlo.
 
 Orden de trabajo que sale de esa decisión: el Milestone 4 empieza primero porque no depende de
-Desktop. El Milestone 8 necesita leer las banderas de la sesión de 1p. Una búsqueda de los tres
-identificadores en los `.json` de `%APPDATA%\Claude` no devolvió líneas [máquina], así que hay que
-buscarlas en el almacenamiento de la interfaz o medirlo con una sesión de Code de prueba.
+Desktop. El Milestone 8 necesita leer las banderas de la sesión de 1p. Están en
+`%APPDATA%\Claude\fcache` y el resultado está en la sección Resultados.
 
-## Resultados (25-dic-2026)
+## Resultados (24-dic-2026)
 
 ### Milestone 4, medido con Kiro real
 
@@ -404,12 +403,12 @@ El binario de `main` (`b9bf417`) quedó instalado y el primer pedido real dio es
 |---|---|
 | Pedido a Kiro | 110.944 bytes, modelo `auto`, 14 herramientas, 1 diferida afuera |
 | Estimación anterior (`approxInputTokens`) | 27.736 |
-| `contextPct` de Kiro | 4,314 |
+| `contextPct` de Kiro | 4,314 (en el log, `4.314000129699707`) |
 | Límite de `auto` en el catálogo | 1.000.000 |
 | `input_tokens` informado | 43.140 |
 
 El porcentaje es relativo al límite del catálogo. Con un límite de 200.000 el mismo porcentaje daría
-8.628 tokens para 110 KB de pedido, que no es posible. [inferido] La estimación por bytes contaba un
+8.628 tokens para 110 KB de pedido, que no es posible. [inferido] Es una sola muestra. La estimación por bytes contaba un
 36 % de menos, así que Claude Code compactaba más tarde de lo debido.
 
 ### Milestone 8, el híbrido no está disponible en esta cuenta
@@ -434,8 +433,8 @@ El camino (d) queda cerrado mientras Anthropic no encienda esa bandera. Las band
 servidor por organización, y `fcache` solo guarda las de la organización activa. Para saber si otra
 de las cuentas la tiene encendida hay que leer `fcache` con esa cuenta activa:
 
-```
-node scripts\fcache-flags.cjs %APPDATA%\Claude\fcache 2099870824 4186957959 3798010707
+```powershell
+node scripts\fcache-flags.cjs "$env:APPDATA\Claude\fcache" 2099870824 4186957959 3798010707
 ```
 
 El script solo lee: quita los 8 bytes, descomprime y busca cada identificador en `features`.
@@ -448,8 +447,10 @@ o Desktop en modo gateway.
 - Todo el comportamiento de 3p en la versión 19 sale del código y de la documentación. No hubo un
   arranque. Lo cubre el Milestone 2.
 - El significado exacto de `default:{displayOnly:X}` en el esquema.
+- Las filas de la tabla 1.5 que siguen "a revisar": errores del proveedor distintos del contexto
+  excedido, cabecera de contexto de 1M y contenido del pedido con thinking preservado.
 - Si las banderas de (d) están encendidas en las otras cuentas de Sebastián. La cuenta activa el
-  25-dic-2026 no las tiene.
+  24-dic-2026 no las tiene.
 - Las rutas de `/api/organizations/{org}/...` no se relevaron una por una. Solo harían falta para (c).
 
 ## Cómo se obtuvo
