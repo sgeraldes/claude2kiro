@@ -179,7 +179,7 @@ gateway. Anthropic publica lo que el gateway tiene que cumplir. [doc] gateway-re
 
 | Requisito | Qué falla sin él | Estado en el proxy |
 |---|---|---|
-| API de Messages | Todo | Cumple [máquina] `main.go:4253` |
+| API de Messages | Todo | Cumple [máquina] `buildServerMux` |
 | Reenviar `cache_control` | Cada turno paga el contexto entero | Lo traduce a `cachePoint` de Kiro [máquina] `main.go:2361` |
 | Streaming sin buffer, con `ping` | La compactación se corta a los cinco minutos | Tiene keep-alive [máquina] `stream_keepalive.go`. Falta medirlo contra Desktop |
 | Objeto `usage` completo, con `cache_creation_input_tokens` y `cache_read_input_tokens` | La sesión cuenta mal y no compacta a tiempo | Cumple [máquina] `usageObject` en `main.go`. `input_tokens` sale del porcentaje de contexto que informa Kiro por el límite del catálogo; sin ese dato se estima por bytes. Falta medir si el porcentaje es relativo a ese límite: se comprueba con el primer pedido real, comparando `contextPct=` con `approxInputTokens=` en el log. Los dos campos de caché van en 0 porque Kiro no informa el uso de caché |

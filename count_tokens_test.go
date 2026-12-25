@@ -113,16 +113,103 @@ func TestCountTokensIsLogged(t *testing.T) {
 	}
 }
 
-func TestCountTokensAnswersCORS(t *testing.T) {
+// A deferred tool called only in an exchange the client never saw is sent to
+// Kiro, so it counts. The exchange is found by the client's session: a count
+// without metadata does not see it.
+func TestCountTokensCountsAToolCalledInARecoveredTurn(t *testing.T) {
+	const messages = `[{"role":"user","content":"hi"},{"role":"assistant","content":"Done."},{"role":"user","content":"go on"}]`
+	const metadata = `"metadata":{"user_id":"user_x_session_ce40736e-1347-467a-9cce-181e245edd92"},`
+	cut := toolJSON("CutTool", true)
+	body := func(metadata string) string {
+		return `{"model":"claude-sonnet-4-5",` + metadata + `"tools":[` + cut + `,` + toolJSON("Read", false) + `],"messages":` + messages + `}`
+	}
 	withToolSearch(t, true)
-	rec := httptest.NewRecorder()
-	handleCountTokens(rec, httptest.NewRequest(http.MethodOptions, countTokensPath, nil), logger.NewLogger(10))
-	if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Methods") != "POST, OPTIONS" {
-		t.Errorf("preflight = %d with methods %q, want 204 with POST, OPTIONS", rec.Code, rec.Header().Get("Access-Control-Allow-Methods"))
+	withRecoveredStore(t)
+	var stored AnthropicRequest
+	if err := json.Unmarshal([]byte(body(metadata)), &stored); err != nil {
+		t.Fatal(err)
 	}
-	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "*" {
-		t.Errorf("preflight Access-Control-Allow-Origin = %q, want *", got)
+	recoveredTurns.put(recoveryKeys(recoveryScope(stored), nil, "Done."), recoveredExchange{
+		Turns: recoveryTurns("", []*heldTool{{id: "tu_cut", name: "CutTool"}}, false, false),
+	})
+	for _, tc := range []struct {
+		name, body string
+		want       int
+	}{
+		{"with session metadata", body(metadata), len(body(metadata)) / 4},
+		{"without metadata", body(""), (len(body("")) - len(cut) - 1) / 4},
+	} {
+		rec := httptest.NewRecorder()
+		handleCountTokens(rec, httptest.NewRequest(http.MethodPost, countTokensPath, strings.NewReader(tc.body)), logger.NewLogger(10))
+		var got map[string]int
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("%s: decode %q: %v", tc.name, rec.Body.String(), err)
+		}
+		if got["input_tokens"] != tc.want {
+			t.Errorf("%s: input_tokens = %d, want %d", tc.name, got["input_tokens"], tc.want)
+		}
 	}
+}
+
+// count_tokens relies on this: looking exchanges up does not change which one
+// the store evicts next.
+func TestRecoveredTurnsLookupKeepsTheEvictionOrder(t *testing.T) {
+	withRecoveredStore(t)
+	recoveredTurns.max = 2
+	request := func(answer string) AnthropicRequest {
+		return AnthropicRequest{Messages: []AnthropicRequestMessage{{Role: "user", Content: "hi"}, {Role: "assistant", Content: answer}}}
+	}
+	put := func(answer string) {
+		recoveredTurns.put(recoveryKeys(recoveryScope(request(answer)), nil, answer), recoveredExchange{Turns: recoveryTurns(answer, nil, false, false)})
+	}
+	put("oldest")
+	put("newer")
+	before := recoveredTurns.bytes()
+	if _, n := withRecoveredTurns(request("oldest")); n != 1 {
+		t.Fatalf("the stored exchange was not found")
+	}
+	if recoveredTurns.len() != 2 || recoveredTurns.bytes() != before {
+		t.Errorf("the lookup changed the store: %d exchanges, %d bytes, had 2 and %d", recoveredTurns.len(), recoveredTurns.bytes(), before)
+	}
+	put("newest")
+	if _, n := withRecoveredTurns(request("oldest")); n != 0 {
+		t.Error("the lookup kept the oldest exchange from being evicted")
+	}
+}
+
+// Both endpoints a browser may call answer a preflight that lets its headers
+// through.
+func TestCORSPreflight(t *testing.T) {
+	streamTestSetup(t, func(w http.ResponseWriter, r *http.Request) { t.Error("the backend received a request") })
+	mux := buildServerMux(logger.NewLogger(10))
+	for path, methods := range map[string]string{countTokensPath: "POST, OPTIONS", "/v1/models": "GET, OPTIONS"} {
+		for requested, allowed := range map[string]string{
+			"":                            "content-type, authorization, x-api-key, anthropic-version, anthropic-beta",
+			"content-type,x-stainless-os": "content-type,x-stainless-os",
+		} {
+			req := httptest.NewRequest(http.MethodOptions, path, nil)
+			if requested != "" {
+				req.Header.Set("Access-Control-Request-Headers", requested)
+			}
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNoContent {
+				t.Errorf("%s: preflight = %d, want 204", path, rec.Code)
+			}
+			for header, want := range map[string]string{
+				"Access-Control-Allow-Origin":  "*",
+				"Access-Control-Allow-Methods": methods,
+				"Access-Control-Allow-Headers": allowed,
+			} {
+				if got := rec.Header().Get(header); got != want {
+					t.Errorf("%s, requested %q: %s = %q, want %q", path, requested, header, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestCountTokensAnswerAllowsAnyOrigin(t *testing.T) {
 	if got := countTokens(t, http.MethodPost, `{"model":"m","messages":[{"role":"user","content":"hi"}]}`).Header().Get("Access-Control-Allow-Origin"); got != "*" {
 		t.Errorf("answer Access-Control-Allow-Origin = %q, want *", got)
 	}

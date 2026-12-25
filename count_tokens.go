@@ -58,11 +58,9 @@ func handleCountTokens(w http.ResponseWriter, r *http.Request, lg *logger.Logger
 		writeNonStreamError(w, lg, status, errType, message)
 	}
 
-	// CORS as on /v1/models.
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	if r.Method == http.MethodOptions {
-		w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-		w.WriteHeader(http.StatusNoContent)
+		answerPreflight(w, r, "POST, OPTIONS")
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -132,7 +130,10 @@ func handleCountTokens(w http.ResponseWriter, r *http.Request, lg *logger.Logger
 
 	size := len(body)
 	if cfg.Advanced.ToolSearch {
-		size -= deferredToolBytes(req.Tools, req.Messages)
+		// A tool called only in a recovered exchange is sent to Kiro too. The
+		// lookup only reads the store: it neither drops nor reorders entries.
+		full, _ := withRecoveredTurns(AnthropicRequest{Messages: req.Messages, Metadata: req.Metadata})
+		size -= deferredToolBytes(req.Tools, full.Messages)
 	}
 	answer, err := json.Marshal(map[string]int{"input_tokens": estimatedInputTokens(size)})
 	if err != nil {

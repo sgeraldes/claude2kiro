@@ -369,11 +369,11 @@ Whether Kiro's percentage is relative to the catalog's `maxInputTokens` has not 
 
 ### Token counting (count_tokens.go)
 
-`POST /v1/messages/count_tokens` answers `{"input_tokens": N}`, where N is the size of the client's request in bytes / 4. With `advanced.tool_search` on, the deferred tools that `/v1/messages` would leave out are not counted (see Tool search below). It does not contact Kiro, spend credits or read the token. The count comes from the client's request because building the Kiro request has side effects: it can refresh the model catalog, which calls Kiro, and it marks stored reasoning as recently used. The size therefore differs from that of the translated request.
+`POST /v1/messages/count_tokens` answers `{"input_tokens": N}`, where N is the size of the client's request in bytes / 4. With `advanced.tool_search` on, the deferred tools that `/v1/messages` would leave out are not counted (see Tool search below). A deferred tool the model called only in a recovered exchange is counted when the request carries the session `metadata` that finds that exchange. It does not contact Kiro, spend credits or read the token. The count comes from the client's request because building the Kiro request has side effects: it can refresh the model catalog, which calls Kiro, and it marks stored reasoning as recently used. The size therefore differs from that of the translated request.
 
 With `advanced.anthropic_direct` on, the request is forwarded to Anthropic's own `/v1/messages/count_tokens` and the client gets that answer unchanged, as `/v1/messages` does in that mode.
 
-The request and its answer are logged like those of `/v1/messages`, so they show in the dashboard. CORS works as on `/v1/models`: every answer carries `Access-Control-Allow-Origin: *`, and `OPTIONS` gets a `204` that allows `POST, OPTIONS`.
+The request and its answer are logged like those of `/v1/messages`, so they show in the dashboard. CORS works as on `/v1/models`: every answer carries `Access-Control-Allow-Origin: *`, and `OPTIONS` gets a `204` that allows `POST, OPTIONS` (`GET, OPTIONS` on `/v1/models`) and the headers named in `Access-Control-Request-Headers`. When the preflight names none it allows `content-type`, `authorization`, `x-api-key`, `anthropic-version` and `anthropic-beta`.
 
 Errors use the Anthropic envelope. The type is `invalid_request_error` for a `405` (any method other than POST and OPTIONS) and for a `400` (a body that does not parse or has no `model` or no `messages`).
 

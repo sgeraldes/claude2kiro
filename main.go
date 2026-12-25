@@ -4236,6 +4236,20 @@ func forwardToAnthropicWithHeaders(headers http.Header, body []byte) (*http.Resp
 	return proxyHttpClient.Do(req)
 }
 
+// answerPreflight answers a CORS preflight: the methods the endpoint takes and
+// the headers the browser asked for, or the ones Anthropic clients send when it
+// named none. The caller sets Access-Control-Allow-Origin, which every answer
+// carries.
+func answerPreflight(w http.ResponseWriter, r *http.Request, methods string) {
+	headers := r.Header.Get("Access-Control-Request-Headers")
+	if headers == "" {
+		headers = "content-type, authorization, x-api-key, anthropic-version, anthropic-beta"
+	}
+	w.Header().Set("Access-Control-Allow-Methods", methods)
+	w.Header().Set("Access-Control-Allow-Headers", headers)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // buildServerMux creates the HTTP mux with all endpoints using the logger.
 // Shared by TUI mode (startServerWithLogger) and run mode (runClaudeWithProxy).
 func buildServerMux(lg *logger.Logger) *http.ServeMux {
@@ -4534,8 +4548,7 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 		// Answer CORS preflight: Claude Desktop is an Electron/Chromium app and
 		// may preflight the cross-origin discovery fetch before the real GET.
 		if r.Method == http.MethodOptions {
-			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-			w.WriteHeader(http.StatusNoContent)
+			answerPreflight(w, r, "GET, OPTIONS")
 			return
 		}
 		if r.Method != http.MethodGet {
