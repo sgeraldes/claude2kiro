@@ -62,8 +62,13 @@ func (c *responseCollector) observe(evt assistantResponseEvent) {
 	if evt.ModelId != "" {
 		c.servedModel = evt.ModelId
 	}
-	if evt.ContextUsagePercentage != nil {
-		c.contextUsage = evt.ContextUsagePercentage
+	if len(evt.ContextUsagePercentage) > 0 {
+		// A value that is not a number is ignored: the percentage only improves
+		// the reported usage.
+		var percentage *float64
+		if err := json.Unmarshal(evt.ContextUsagePercentage, &percentage); err == nil && percentage != nil {
+			c.contextUsage = percentage
+		}
 	}
 	if evt.Content != "" {
 		c.contentStarted = true

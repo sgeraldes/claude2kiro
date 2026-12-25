@@ -8280,13 +8280,14 @@ func modelInputLimit(kiroModel string) int {
 }
 
 // inputTokensFor is the input usage of an answered request: the percentage of
-// the model's input limit Kiro reported, or the estimate from the request's
-// size when Kiro sent no percentage or the limit is unknown.
+// the model's input limit Kiro reported, at most the limit itself, or the
+// estimate from the request's size when Kiro sent no percentage or the limit is
+// unknown. A percentage of 0 or less measures nothing: every request has input.
 func inputTokensFor(percentage float64, sent bool, inputLimit, requestBytes int) int {
-	if !sent || inputLimit <= 0 {
+	if !sent || percentage <= 0 || inputLimit <= 0 {
 		return estimatedInputTokens(requestBytes)
 	}
-	return int(math.Round(percentage / 100 * float64(inputLimit)))
+	return int(math.Round(min(percentage, 100) / 100 * float64(inputLimit)))
 }
 
 // estimatedInputTokens is the input usage estimated from a request's size:

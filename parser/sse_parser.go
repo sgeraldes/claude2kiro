@@ -69,8 +69,9 @@ type assistantResponseEvent struct {
 	// frame of its own ({"stopReason":"TOOL_USE"}).
 	StopReason string `json:"stopReason,omitempty"`
 	// ContextUsagePercentage is how much of the model's input limit the
-	// request took, sent in a frame of its own.
-	ContextUsagePercentage *float64 `json:"contextUsagePercentage,omitempty"`
+	// request took, sent in a frame of its own. It is kept raw so a value of
+	// another type never makes the frame unparseable (see observe).
+	ContextUsagePercentage json.RawMessage `json:"contextUsagePercentage,omitempty"`
 }
 
 // reasoningChars is the number of reasoning characters a frame carries. A

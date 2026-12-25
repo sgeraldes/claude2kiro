@@ -63,6 +63,9 @@ func TestUsageOnBothPaths(t *testing.T) {
 		{name: "measured", limit: 200000, frames: []string{answer, context}, measured: 25800, output: 2},
 		{name: "no context frame", limit: 200000, frames: []string{answer}, measured: -1, output: 2},
 		{name: "no limit in the catalog", frames: []string{answer, context}, measured: -1, output: 2},
+		{name: "0 percent is not a measurement", limit: 200000, frames: []string{answer, `{"contextUsagePercentage":0}`}, measured: -1, output: 2},
+		{name: "a negative percentage is not a measurement", limit: 200000, frames: []string{answer, `{"contextUsagePercentage":-5}`}, measured: -1, output: 2},
+		{name: "over 100 percent is the limit", limit: 200000, frames: []string{answer, `{"contextUsagePercentage":250}`}, measured: 200000, output: 2},
 		{name: "output limit, no content", limit: 200000, frames: []string{context, `{"stopReason":"MAX_TOKENS"}`}, measured: 25800},
 		{name: "empty response", limit: 200000, frames: []string{context}, measured: 25800},
 	}
