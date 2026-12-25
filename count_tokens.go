@@ -128,11 +128,12 @@ func handleCountTokens(w http.ResponseWriter, r *http.Request, lg *logger.Logger
 		return
 	}
 
-	size := len(body)
+	// The turns of a recovered exchange are sent to Kiro too, and so is a tool
+	// called only in them. The lookup only reads the store: it neither drops
+	// nor reorders entries.
+	full, _ := withRecoveredTurns(AnthropicRequest{Messages: req.Messages, Metadata: req.Metadata})
+	size := len(body) + addedMessageBytes(req.Messages, full.Messages)
 	if cfg.Advanced.ToolSearch {
-		// A tool called only in a recovered exchange is sent to Kiro too. The
-		// lookup only reads the store: it neither drops nor reorders entries.
-		full, _ := withRecoveredTurns(AnthropicRequest{Messages: req.Messages, Metadata: req.Metadata})
 		size -= deferredToolBytes(req.Tools, full.Messages)
 	}
 	answer, err := json.Marshal(map[string]int{"input_tokens": estimatedInputTokens(size)})
@@ -145,6 +146,23 @@ func handleCountTokens(w http.ResponseWriter, r *http.Request, lg *logger.Logger
 		logError(fmt.Sprintf("response write failed: %v", err))
 	}
 	logResponse(http.StatusOK, string(answer))
+}
+
+// addedMessageBytes is how many bytes the recovered turns add to the client's
+// messages: 0 when none were put back or a list cannot be encoded.
+func addedMessageBytes(sent, full []AnthropicRequestMessage) int {
+	if len(full) == len(sent) {
+		return 0
+	}
+	before, err := json.Marshal(sent)
+	if err != nil {
+		return 0
+	}
+	after, err := json.Marshal(full)
+	if err != nil {
+		return 0
+	}
+	return max(len(after)-len(before), 0)
 }
 
 // relayAnthropicResponse gives the client a whole Anthropic response as it

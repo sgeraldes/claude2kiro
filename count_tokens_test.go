@@ -132,11 +132,17 @@ func TestCountTokensCountsAToolCalledInARecoveredTurn(t *testing.T) {
 	recoveredTurns.put(recoveryKeys(recoveryScope(stored), nil, "Done."), recoveredExchange{
 		Turns: recoveryTurns("", []*heldTool{{id: "tu_cut", name: "CutTool"}}, false, false),
 	})
+	full, _ := withRecoveredTurns(stored)
+	added := addedMessageBytes(stored.Messages, full.Messages)
+	if added <= 0 {
+		t.Fatalf("the recovered turns add %d bytes, want more than 0", added)
+	}
 	for _, tc := range []struct {
 		name, body string
 		want       int
 	}{
-		{"with session metadata", body(metadata), len(body(metadata)) / 4},
+		// The tool stays and the recovered turns count too.
+		{"with session metadata", body(metadata), (len(body(metadata)) + added) / 4},
 		{"without metadata", body(""), (len(body("")) - len(cut) - 1) / 4},
 	} {
 		rec := httptest.NewRecorder()

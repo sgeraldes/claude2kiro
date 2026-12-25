@@ -369,7 +369,7 @@ Whether Kiro's percentage is relative to the catalog's `maxInputTokens` has not 
 
 ### Token counting (count_tokens.go)
 
-`POST /v1/messages/count_tokens` answers `{"input_tokens": N}`, where N is the size of the client's request in bytes / 4. With `advanced.tool_search` on, the deferred tools that `/v1/messages` would leave out are not counted (see Tool search below). A deferred tool the model called only in a recovered exchange is counted when the request carries the session `metadata` that finds that exchange. It does not contact Kiro, spend credits or read the token. The count comes from the client's request because building the Kiro request has side effects: it can refresh the model catalog, which calls Kiro, and it marks stored reasoning as recently used. The size therefore differs from that of the translated request.
+`POST /v1/messages/count_tokens` answers `{"input_tokens": N}`, where N is the size of the client's request in bytes / 4. With `advanced.tool_search` on, the deferred tools that `/v1/messages` would leave out are not counted (see Tool search below). When the request carries the session `metadata` that finds a recovered exchange, the turns of that exchange are counted, and so is a deferred tool the model called only in them. It does not contact Kiro, spend credits or read the token. The count comes from the client's request because building the Kiro request has side effects: it can refresh the model catalog, which calls Kiro, and it marks stored reasoning as recently used. The size therefore differs from that of the translated request.
 
 With `advanced.anthropic_direct` on, the request is forwarded to Anthropic's own `/v1/messages/count_tokens` and the client gets that answer unchanged, as `/v1/messages` does in that mode.
 
