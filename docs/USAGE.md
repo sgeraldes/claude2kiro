@@ -324,15 +324,23 @@ The `Request` log line shows how many were left out as `deferredTools=N`.
 
 ### Token usage and counting
 
-The `input_tokens` Claude Code receives at the end of a response come from the
-context percentage Kiro reports and the model's input limit, so its context
-meter and automatic compaction follow Kiro's own count. When Kiro reports no
-percentage the proxy estimates them from the size of the request.
+The `input_tokens` Claude Code receives at the end of a response are the context
+percentage Kiro sends times the model's input limit in the catalog. When Kiro
+sends no percentage the proxy estimates them from the size of the request.
 `output_tokens` are always an estimate, and the two cache fields are always 0
 because Kiro does not report cache use.
 
+Whether Kiro's percentage is relative to that catalog limit is not measured yet.
+To check it, send one request after installing this version and compare two
+values in the log: `contextPct=` on the `Parser` line, as a share of the model's
+limit, and `approxInputTokens=` on the `Request` line. They should be close.
+
 `POST /v1/messages/count_tokens` returns an estimate from the size of the
-request. It does not contact Kiro and costs no credits.
+request, without the deferred tools Kiro would not receive. It does not contact
+Kiro and costs no credits. With `advanced.anthropic_direct` on, Anthropic
+answers it instead.
+
+A request over 256 MB is refused with a `413` (`request_too_large`).
 
 When a conversation exceeds Kiro's input limit the error starts with
 `prompt is too long`, which Claude Code recognizes. Run `/compact` or `/clear`

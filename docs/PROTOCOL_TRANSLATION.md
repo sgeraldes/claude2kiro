@@ -353,7 +353,7 @@ The proxy recovers an interrupted response the way the Kiro clients do (`recover
 
 #### Usage
 
-Kiro reports no token counts. It reports how full the model's context is, in a `contextUsagePercentage` frame, and the proxy turns that into `input_tokens`: percentage / 100 × the model's `maxInputTokens` in the live catalog, rounded. When several frames carry a percentage the last one counts, and after a recovery the last attempt's. When Kiro sends no percentage, or the catalog has no limit for the model, `input_tokens` is an estimate: the size of the request sent to the backend in bytes / 4, rounded down.
+Kiro reports no token counts. It reports how full the model's context is, in a `contextUsagePercentage` frame, and the proxy turns that into `input_tokens`: percentage / 100 × the model's `maxInputTokens` in the live catalog, rounded and never above that limit. When several frames carry a percentage the last one counts, and after a recovery the last attempt's. A value that is not a number is ignored. When Kiro sends no percentage or one of 0 or less, or the catalog has no limit for the model, `input_tokens` is an estimate: the size of the request sent to the backend in bytes / 4, rounded down.
 
 `output_tokens` is always an estimate: the bytes of text and tool input / 4, rounded up so an answer with any text never reports 0.
 
@@ -365,11 +365,21 @@ Kiro reports no token counts. It reports how full the model's context is, in a `
 
 The `Parser:` log line shows the percentage as `contextPct=…` when it arrived.
 
+Whether Kiro's percentage is relative to the catalog's `maxInputTokens` has not been measured. The first real request after installing this version settles it: `contextPct` / 100 × the model's limit should be close to `approxInputTokens` on the request's `Request` line. A result several times larger or smaller means Kiro uses another limit for that model.
+
 ### Token counting (count_tokens.go)
 
-`POST /v1/messages/count_tokens` answers `{"input_tokens": N}`, where N is the size of the client's request in bytes / 4. It does not contact Kiro, spend credits or read the token. The count comes from the client's request because building the Kiro request has side effects: it can refresh the model catalog, which calls Kiro, and it marks stored reasoning as recently used. A request with deferred tools therefore counts higher than what `/v1/messages` sends, since the count includes their definitions.
+`POST /v1/messages/count_tokens` answers `{"input_tokens": N}`, where N is the size of the client's request in bytes / 4. With `advanced.tool_search` on, the deferred tools that `/v1/messages` would leave out are not counted (see Tool search below). It does not contact Kiro, spend credits or read the token. The count comes from the client's request because building the Kiro request has side effects: it can refresh the model catalog, which calls Kiro, and it marks stored reasoning as recently used. The size therefore differs from that of the translated request.
 
-Errors use the Anthropic envelope with type `invalid_request_error`: `405` for any method other than POST, `400` for a body that does not parse or has no `model` or no `messages`.
+With `advanced.anthropic_direct` on, the request is forwarded to Anthropic's own `/v1/messages/count_tokens` and the client gets that answer unchanged, as `/v1/messages` does in that mode.
+
+The request and its answer are logged like those of `/v1/messages`, so they show in the dashboard. CORS works as on `/v1/models`: every answer carries `Access-Control-Allow-Origin: *`, and `OPTIONS` gets a `204` that allows `POST, OPTIONS`.
+
+Errors use the Anthropic envelope. The type is `invalid_request_error` for a `405` (any method other than POST and OPTIONS) and for a `400` (a body that does not parse or has no `model` or no `messages`).
+
+### Request size limit
+
+`/v1/messages` and `/v1/messages/count_tokens` read at most 256 MB of body. A larger request gets a `413` with an Anthropic envelope of type `request_too_large` and nothing is sent to the backend.
 
 ### Tool search (tool_search.go, `advanced.tool_search`)
 

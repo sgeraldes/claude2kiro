@@ -182,14 +182,14 @@ gateway. Anthropic publica lo que el gateway tiene que cumplir. [doc] gateway-re
 | API de Messages | Todo | Cumple [máquina] `main.go:4253` |
 | Reenviar `cache_control` | Cada turno paga el contexto entero | Lo traduce a `cachePoint` de Kiro [máquina] `main.go:2361` |
 | Streaming sin buffer, con `ping` | La compactación se corta a los cinco minutos | Tiene keep-alive [máquina] `stream_keepalive.go`. Falta medirlo contra Desktop |
-| Objeto `usage` completo, con `cache_creation_input_tokens` y `cache_read_input_tokens` | La sesión cuenta mal y no compacta a tiempo | Cumple [máquina] `usageObject` en `main.go`. `input_tokens` sale del porcentaje de contexto que informa Kiro; sin ese dato se estima por bytes. Los dos campos de caché van en 0 porque Kiro no informa el uso de caché |
+| Objeto `usage` completo, con `cache_creation_input_tokens` y `cache_read_input_tokens` | La sesión cuenta mal y no compacta a tiempo | Cumple [máquina] `usageObject` en `main.go`. `input_tokens` sale del porcentaje de contexto que informa Kiro por el límite del catálogo; sin ese dato se estima por bytes. Falta medir si el porcentaje es relativo a ese límite: se comprueba con el primer pedido real, comparando `contextPct=` con `approxInputTokens=` en el log. Los dos campos de caché van en 0 porque Kiro no informa el uso de caché |
 | Errores del proveedor sin cambios | No se recupera de un contexto excedido ni de bloques de thinking rechazados | El de contexto excedido empieza con `prompt is too long` [máquina] `contextTooLongMessage` en `main.go`. El resto, a revisar |
 | Cabecera de contexto de 1M | Modelos marcados con 1M | A revisar |
 | Contenido del pedido sin cambios | Modelos con thinking preservado | El proxy traduce a otro formato. A revisar con `reasoning_history.go` |
 | Cabeceras y campos de tool search (`tool-search-tool-2025-10-19`, `tool_reference`) | Si el gateway rechaza con un estado distinto de 400 o 422, falla cada mensaje | Traduce los campos [máquina] `tool_search.go`: una herramienta con `defer_loading` llega a Kiro cuando un `tool_reference` la nombra o el modelo ya la llamó. Se apaga con `advanced.tool_search`. La cabecera se ignora y no causa rechazo |
 | Valor `per-turn-control-2026-07-01` en `anthropic-beta` | Mensajes en modelos nuevos | No aparece [máquina] |
 | Revisión del modo Auto | Modo Auto y revisión de comandos en modo Manual | No aparece [máquina] |
-| `POST /v1/messages/count_tokens` | A medir | Contesta una estimación por bytes, sin llamar a Kiro [máquina] `count_tokens.go`. Desktop lo nombra una vez [código] |
+| `POST /v1/messages/count_tokens` | A medir | Contesta una estimación por bytes, sin las herramientas diferidas y sin llamar a Kiro [máquina] `count_tokens.go`. Acepta `OPTIONS` con el mismo CORS que `/v1/models`. Desktop lo nombra una vez [código] |
 | `GET /v1/models` con metadatos | Selector de modelos y ventana de contexto | Cumple, con `max_input_tokens` [máquina] `models.go:734` |
 | Herramienta de servidor `web_search` | Búsqueda web | No existe. Alternativa sin tocar el proxy: servidor `websearch` incluido en Desktop, vía `managedMcpServers`, con Brave, Tavily, Exa o un servidor propio [doc] web-tools |
 
