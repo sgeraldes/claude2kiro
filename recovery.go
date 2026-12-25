@@ -633,6 +633,9 @@ func recoveryRequest(req AnthropicRequest, token TokenData, conversationID strin
 	return cw, body, err
 }
 
+// errContextTooLong is a recovery request that exceeded Kiro's input limit.
+var errContextTooLong = errors.New("the recovery request exceeds Kiro's input-size limit")
+
 // sendRecoveryRequest sends body to the backend with the same headers as any
 // request and returns the response when it is a 200.
 func sendRecoveryRequest(ctx context.Context, cfg *config.Config, token TokenData, body []byte) (*http.Response, error) {
@@ -651,6 +654,9 @@ func sendRecoveryRequest(ctx context.Context, cfg *config.Config, token TokenDat
 	if resp.StatusCode != http.StatusOK {
 		errBody, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
+		if resp.StatusCode == http.StatusBadRequest && isContextLengthExceeded(errBody) {
+			return nil, fmt.Errorf("%w: %s", errContextTooLong, strings.TrimSpace(string(errBody)))
+		}
 		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
 	}
 	return resp, nil
