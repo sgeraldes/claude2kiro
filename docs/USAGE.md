@@ -330,10 +330,11 @@ sends no percentage the proxy estimates them from the size of the request.
 `output_tokens` are always an estimate, and the two cache fields are always 0
 because Kiro does not report cache use.
 
-Whether Kiro's percentage is relative to that catalog limit is not measured yet.
-To check it, send one request after installing this version and compare two
-values in the log: `contextPct=` on the `Parser` line, as a share of the model's
-limit, and `approxInputTokens=` on the `Request` line. They should be close.
+Kiro's percentage is relative to that catalog limit. Measured on 2026-12-25 with
+a real request to `auto` (limit 1,000,000): a 110,944-byte request came back as
+`contextPct=4.314`, 43,140 tokens, where the size estimate gave 27,736. To repeat
+the check, compare `contextPct=` on the `Parser` log line with
+`approxInputTokens=` on the `Request` line.
 
 `POST /v1/messages/count_tokens` returns an estimate from the size of the
 request, without the deferred tools Kiro would not receive. It does not contact

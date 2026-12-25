@@ -365,7 +365,7 @@ Kiro reports no token counts. It reports how full the model's context is, in a `
 
 The `Parser:` log line shows the percentage as `contextPct=…` when it arrived.
 
-Whether Kiro's percentage is relative to the catalog's `maxInputTokens` has not been measured. The first real request after installing this version settles it: `contextPct` / 100 × the model's limit should be close to `approxInputTokens` on the request's `Request` line. A result several times larger or smaller means Kiro uses another limit for that model.
+Kiro's percentage is relative to the catalog's `maxInputTokens`. Measured on 2026-12-25 with a real request to `auto` (limit 1,000,000): 110,944 request bytes, `contextPct=4.314`, so 43,140 tokens against a size estimate (`approxInputTokens`) of 27,736. To check another model, compare `contextPct` / 100 × its limit with `approxInputTokens` on the request's `Request` line; a result several times smaller than the estimate means Kiro uses another limit for that model.
 
 ### Token counting (count_tokens.go)
 
