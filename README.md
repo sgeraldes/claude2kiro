@@ -363,6 +363,12 @@ Kiro ends a response it has sent nothing on for about 240 seconds, and it sends 
 
 Streaming responses are forwarded as Kiro produces them. While Kiro is silent (it can take minutes before the first byte on a long step) the proxy sends a `ping` every `network.stream_keepalive_interval` (default 15s, `0` turns the pings off; editable in the settings screen), so the client does not give up and resend the request. If the client disconnects, the proxy cancels the request to Kiro and frees its concurrency slot. Details in [docs/PROTOCOL_TRANSLATION.md](docs/PROTOCOL_TRANSLATION.md).
 
+### Endpoints and tool search
+
+The proxy serves `POST /v1/messages`, `POST /v1/messages/count_tokens` (a local estimate that costs no credits), `GET /v1/models` and `GET /health`.
+
+Tools that Claude Code defers are sent to Kiro only once the model loads them with `ToolSearch` (`advanced.tool_search`, on by default). Details in [docs/USAGE.md](docs/USAGE.md).
+
 ## License
 
 MIT

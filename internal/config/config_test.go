@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +73,41 @@ func TestReasoningHistoryMaxBytesDefaultsTo4MiBAndZeroStaysZero(t *testing.T) {
 	}
 	if got := cfg.Advanced.ReasoningHistoryMaxBytes; got != 0 {
 		t.Fatalf("reasoning_history_max_bytes 0 read as %d, want 0 (feature off)", got)
+	}
+}
+
+func TestToolSearchDefaultsOnAndCanBeTurnedOff(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	path, err := savePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, file string
+		want       bool
+	}{
+		// A config file written before the setting existed keeps the default.
+		{"a file without the key", "advanced:\n  history_recent_turns: 7\n", true},
+		{"tool_search: false", "advanced:\n  history_recent_turns: 7\n  tool_search: false\n", false},
+	} {
+		if err := os.WriteFile(path, []byte(tc.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Advanced.HistoryRecentTurns != 7 {
+			t.Fatalf("%s: Load() did not read %s", tc.name, path)
+		}
+		if cfg.Advanced.ToolSearch != tc.want {
+			t.Errorf("%s: tool search = %v, want %v", tc.name, cfg.Advanced.ToolSearch, tc.want)
+		}
 	}
 }
 

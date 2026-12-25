@@ -123,8 +123,12 @@ type AdvancedConfig struct {
 	// the proxy answers the interrupted tool calls with failed tool results
 	// and asks Kiro again, as Kiro's own client does, at most 3 times per
 	// response. Default true. Off: such a response fails as an error.
-	InterruptedToolRecovery bool   `yaml:"interrupted_tool_recovery"`
-	Profile                 string `yaml:"profile"` // Isolate Claude Code into ~/.claude-profiles/<name> (absolute path also accepted); empty = shared default ~/.claude
+	InterruptedToolRecovery bool `yaml:"interrupted_tool_recovery"`
+	// ToolSearch: a tool the client marks with defer_loading is sent to Kiro
+	// only once a ToolSearch result named it or the model called it. Default
+	// true. Off: every tool is sent, up to network.max_tools_per_request.
+	ToolSearch bool   `yaml:"tool_search"`
+	Profile    string `yaml:"profile"` // Isolate Claude Code into ~/.claude-profiles/<name> (absolute path also accepted); empty = shared default ~/.claude
 }
 
 // DefaultReasoningHistoryMaxBytes is the default of
@@ -231,6 +235,7 @@ func Default() *Config {
 
 			ReasoningHistoryMaxBytes: DefaultReasoningHistoryMaxBytes,
 			InterruptedToolRecovery:  true,
+			ToolSearch:               true,
 		},
 	}
 }

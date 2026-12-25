@@ -1323,7 +1323,11 @@ func formatToolResultBlock(blockMap map[string]any, maxWidth int, expand bool, t
 	} else if contentArr, ok := blockMap["content"].([]any); ok {
 		for _, item := range contentArr {
 			if itemMap, ok := item.(map[string]any); ok {
-				if text, ok := itemMap["text"].(string); ok {
+				text, ok := itemMap["text"].(string)
+				if name, isName := itemMap["tool_name"].(string); isName && itemMap["type"] == "tool_reference" {
+					text, ok = "Tool loaded: "+name, true
+				}
+				if ok {
 					maxChars := maxWidth * 5
 					if expand {
 						maxChars = 1000000

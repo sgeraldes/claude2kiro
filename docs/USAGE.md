@@ -309,6 +309,43 @@ every later request, before the message Claude Code recorded for that response.
 | `advanced.interrupted_tool_recovery` | bool (default true) | The recovery above. `false`: an interrupted response fails as an error. An idle cut or a call cut by the output limit gets an error Claude Code does not resend, since sending it again would end the same way; another broken stream stays retryable. |
 | `network.backend_idle_cut_after` | duration (default `230s`) | Backend silence after which a broken response is reported as Kiro's idle cut in the log and the error. |
 
+### Tool search
+
+Claude Code can defer tools, usually the ones of MCP servers: it lists them by
+name and the model loads the ones it needs with the `ToolSearch` tool. The proxy
+sends a deferred tool to Kiro only once a `ToolSearch` result named it or the
+model called it. Requests are smaller, and the limit of
+`network.max_tools_per_request` tools (default 85) counts only the tools in use.
+The `Request` log line shows how many were left out as `deferredTools=N`.
+
+| Setting | Values | Effect |
+|---|---|---|
+| `advanced.tool_search` | bool (default true) | The filter above. `false`: every tool goes to Kiro with its full definition, and the ones past the limit are dropped. |
+
+### Token usage and counting
+
+The `input_tokens` Claude Code receives at the end of a response are the context
+percentage Kiro sends times the model's input limit in the catalog. When Kiro
+sends no percentage the proxy estimates them from the size of the request.
+`output_tokens` are always an estimate, and the two cache fields are always 0
+because Kiro does not report cache use.
+
+Whether Kiro's percentage is relative to that catalog limit is not measured yet.
+To check it, send one request after installing this version and compare two
+values in the log: `contextPct=` on the `Parser` line, as a share of the model's
+limit, and `approxInputTokens=` on the `Request` line. They should be close.
+
+`POST /v1/messages/count_tokens` returns an estimate from the size of the
+request, without the deferred tools Kiro would not receive. It does not contact
+Kiro and costs no credits. With `advanced.anthropic_direct` on, Anthropic
+answers it instead.
+
+A request over 256 MB is refused with a `413` (`request_too_large`).
+
+When a conversation exceeds Kiro's input limit the error starts with
+`prompt is too long`, which Claude Code recognizes. Run `/compact` or `/clear`
+and retry.
+
 The live web dashboard (`claude2kiro credits --web`) charts credit history,
 burn rate, and projected runout from samples recorded every 15 minutes while
 the proxy runs.

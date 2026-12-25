@@ -443,8 +443,7 @@ func TestStreamShortAnswerReportsOneOutputToken(t *testing.T) {
 	rec := newLiveRecorder()
 	handleStreamRequestWithLogger(rec, testRequest(), logger.NewLogger(50), "sess", "req", nil)
 
-	body := rec.String()
-	if !strings.Contains(body, `"usage":{"output_tokens":1}`) {
-		t.Fatalf("message_delta should report output_tokens 1; body:\n%s", body)
+	if _, delta := streamUsages(t, rec.String()); delta["output_tokens"] != float64(1) {
+		t.Fatalf("message_delta usage = %v, want output_tokens 1", delta)
 	}
 }

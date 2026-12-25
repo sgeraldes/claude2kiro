@@ -68,6 +68,10 @@ type assistantResponseEvent struct {
 	// StopReason is the backend's reason for ending the response, sent in a
 	// frame of its own ({"stopReason":"TOOL_USE"}).
 	StopReason string `json:"stopReason,omitempty"`
+	// ContextUsagePercentage is how much of the model's input limit the
+	// request took, sent in a frame of its own. It is kept raw so a value of
+	// another type never makes the frame unparseable (see observe).
+	ContextUsagePercentage json.RawMessage `json:"contextUsagePercentage,omitempty"`
 }
 
 // reasoningChars is the number of reasoning characters a frame carries. A
@@ -111,6 +115,9 @@ type ResponseSummary struct {
 	ToolUseIDs  []string       // tool use ids in the order the response opened them
 	Text        string         // the assistant text, concatenated
 	ServedModel string         // the last modelId a frame carried; "" when none did
+
+	ContextUsagePercentage float64 // the last contextUsagePercentage a frame carried
+	HasContextUsage        bool    // whether any frame carried one
 }
 
 type SSEEvent struct {
@@ -190,8 +197,8 @@ func ParseEvents(resp []byte) []SSEEvent {
 
 // ParseEventsWithSummary translates a whole CodeWhisperer response into
 // Anthropic SSE events and also reports the stop reason and how much reasoning
-// the backend produced, and the last reasoning block, tool use ids, text and
-// served model (see ResponseSummary). Reasoning, signature, redacted,
+// the backend produced, and the last reasoning block, tool use ids, text, served
+// model and context usage (see ResponseSummary). Reasoning, signature, redacted,
 // context-usage and metering frames produce no events.
 func ParseEventsWithSummary(resp []byte) ([]SSEEvent, ResponseSummary) {
 	events := []SSEEvent{}
@@ -310,6 +317,7 @@ func ParseEventsWithSummary(resp []byte) ([]SSEEvent, ResponseSummary) {
 	summary.ToolUseIDs = collector.toolUseIDs
 	summary.Text = collector.text.String()
 	summary.ServedModel = collector.servedModel
+	summary.ContextUsagePercentage, summary.HasContextUsage = collector.contextUsagePercentage()
 	if len(events) > 0 {
 		events = append(events, SSEEvent{
 			Event: "message_delta",

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
@@ -146,6 +147,8 @@ type AnthropicTool struct {
 	Description  string         `json:"description"`
 	InputSchema  map[string]any `json:"input_schema"`
 	CacheControl map[string]any `json:"cache_control,omitempty"`
+	// DeferLoading marks a tool the client has not loaded yet (tool_search.go).
+	DeferLoading bool `json:"defer_loading,omitempty"`
 }
 
 // InputSchema represents the tool input schema structure
@@ -404,15 +407,7 @@ func toolResultText(content any) string {
 	case string:
 		return v
 	case []any:
-		var texts []string
-		for _, item := range v {
-			if m, ok := item.(map[string]any); ok {
-				if textVal, ok := m["text"].(string); ok {
-					texts = append(texts, textVal)
-				}
-			}
-		}
-		return strings.Join(texts, "\n")
+		return strings.Join(toolResultTexts(v), "\n")
 	default:
 		return ""
 	}
@@ -494,12 +489,8 @@ func getMessageToolResults(content any) []ToolResult {
 		case string:
 			tr.Content = []ToolResultContent{{Text: c}}
 		case []any:
-			for _, item := range c {
-				if itemMap, ok := item.(map[string]any); ok {
-					if text, ok := itemMap["text"].(string); ok {
-						tr.Content = append(tr.Content, ToolResultContent{Text: text})
-					}
-				}
+			for _, text := range toolResultTexts(c) {
+				tr.Content = append(tr.Content, ToolResultContent{Text: text})
 			}
 		}
 		if tr.Content == nil {
@@ -572,6 +563,9 @@ type CodeWhispererRequest struct {
 	// recoveredTurns counts the recovered exchanges put back into the
 	// history (recovery.go). Not sent.
 	recoveredTurns int
+	// deferredTools counts the tools left out because the client has not
+	// loaded them (tool_search.go). Not sent.
+	deferredTools int
 }
 
 // AdditionalModelRequestFields carries model-specific options in the current
@@ -2011,7 +2005,7 @@ func requestMetricsSummary(cwReq CodeWhispererRequest, reqBytes int, cfg *config
 	}
 
 	return fmt.Sprintf(
-		"Request convId=%s model=%s reqBytes=%d approxInputTokens=%d historyLen=%d tools=%d toolResults=%d contentChars=%d toolResultChars=%d historyMode=%s toolMode=%s aggressiveCachePoints=%v reasoningAttached=%d reasoningBytes=%d recoveredTurns=%d",
+		"Request convId=%s model=%s reqBytes=%d approxInputTokens=%d historyLen=%d tools=%d toolResults=%d contentChars=%d toolResultChars=%d historyMode=%s toolMode=%s aggressiveCachePoints=%v reasoningAttached=%d reasoningBytes=%d recoveredTurns=%d deferredTools=%d",
 		convID,
 		current.ModelId,
 		reqBytes,
@@ -2027,6 +2021,7 @@ func requestMetricsSummary(cwReq CodeWhispererRequest, reqBytes int, cfg *config
 		cwReq.reasoning.turns,
 		cwReq.reasoning.bytes,
 		cwReq.recoveredTurns,
+		cwReq.deferredTools,
 	)
 }
 
@@ -2323,6 +2318,10 @@ func buildCodeWhispererRequest(anthropicReq AnthropicRequest, token TokenData) C
 	if len(anthropicReq.Tools) > 0 && toolMode != "none_text" {
 		var tools []CodeWhispererTool
 		toolsToProcess := anthropicReq.Tools
+		if cfg.Advanced.ToolSearch {
+			// Before the limit below, so deferred tools never push a real one out.
+			toolsToProcess, cwReq.deferredTools = withoutDeferredTools(toolsToProcess, anthropicReq.Messages)
+		}
 		if len(toolsToProcess) > maxTools {
 			// Silently truncate - logged by caller if logger is available
 			toolsToProcess = toolsToProcess[:maxTools]
@@ -4150,7 +4149,6 @@ func parseAnthropicSSE(body []byte) []AnthropicSSEEvent {
 	return events
 }
 
-// forwardToAnthropic forwards a request directly to Anthropic API as a TRUE bypass proxy
 // extractAnthropicTextPreview extracts the first N characters of text from an Anthropic SSE response
 func extractAnthropicTextPreview(sseResponse string, maxLen int) string {
 	// Parse SSE format looking for content_block_delta events with text
@@ -4186,9 +4184,10 @@ func extractAnthropicTextPreview(sseResponse string, maxLen int) string {
 	return fullText
 }
 
-// Copies ALL headers from the original request unchanged
-func forwardToAnthropic(originalReq *http.Request, body []byte) (*http.Response, error) {
-	req, err := http.NewRequest("POST", "https://api.anthropic.com/v1/messages", bytes.NewReader(body))
+// forwardToAnthropic posts body to path at the Anthropic API as a TRUE bypass
+// proxy: it copies ALL headers from the original request unchanged.
+func forwardToAnthropic(originalReq *http.Request, path string, body []byte) (*http.Response, error) {
+	req, err := http.NewRequest("POST", "https://api.anthropic.com"+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -4235,6 +4234,20 @@ func forwardToAnthropicWithHeaders(headers http.Header, body []byte) (*http.Resp
 
 	// No timeout for streaming requests - SSE streams can run for minutes
 	return proxyHttpClient.Do(req)
+}
+
+// answerPreflight answers a CORS preflight: the methods the endpoint takes and
+// the headers the browser asked for, or the ones Anthropic clients send when it
+// named none. The caller sets Access-Control-Allow-Origin, which every answer
+// carries.
+func answerPreflight(w http.ResponseWriter, r *http.Request, methods string) {
+	headers := r.Header.Get("Access-Control-Request-Headers")
+	if headers == "" {
+		headers = "content-type, authorization, x-api-key, anthropic-version, anthropic-beta"
+	}
+	w.Header().Set("Access-Control-Allow-Methods", methods)
+	w.Header().Set("Access-Control-Allow-Headers", headers)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // buildServerMux creates the HTTP mux with all endpoints using the logger.
@@ -4294,7 +4307,12 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 		}
 
 		// Read request body
-		body, err := io.ReadAll(r.Body)
+		body, err := readRequestBody(w, r)
+		if isTooLarge(err) {
+			lg.LogError(tooLargeMessage())
+			writeNonStreamError(w, lg, http.StatusRequestEntityTooLarge, "request_too_large", tooLargeMessage())
+			return
+		}
 		if err != nil {
 			lg.LogError(fmt.Sprintf("Failed to read request body: %v", err))
 			http.Error(w, fmt.Sprintf("Failed to read request body: %v", err), http.StatusInternalServerError)
@@ -4335,7 +4353,7 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 
 		if cfg.Advanced.AnthropicDirect {
 			// Anthropic Direct Mode: forward request unchanged to Anthropic
-			resp, err := forwardToAnthropic(r, body)
+			resp, err := forwardToAnthropic(r, "/v1/messages", body)
 			if err != nil {
 				lg.LogError(fmt.Sprintf("[ANTHROPIC DIRECT] Forward failed: %v", err))
 				http.Error(w, fmt.Sprintf("Anthropic forward failed: %v", err), http.StatusBadGateway)
@@ -4343,12 +4361,12 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 			}
 			defer resp.Body.Close()
 
-			// Copy ALL response headers
-			maps.Copy(w.Header(), resp.Header)
-			w.WriteHeader(resp.StatusCode)
-
 			// Check if this is a streaming response (SSE)
 			if resp.Header.Get("Content-Type") == "text/event-stream" {
+				// Copy ALL response headers
+				maps.Copy(w.Header(), resp.Header)
+				w.WriteHeader(resp.StatusCode)
+
 				// Read full response body to parse SSE events
 				respBody, err := io.ReadAll(resp.Body)
 				if err != nil {
@@ -4388,22 +4406,21 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 				}
 				lg.LogResponseWithBody(resp.StatusCode, r.URL.Path, time.Since(startTime), preview, string(respBody), sessionID, fullUUID, reqResult.RequestID, reqResult.SeqNum)
 			} else {
-				// Non-streaming: decompress and read entire body
-				respBody, err := decompressResponse(resp)
+				// Non-streaming: the client gets the body as it came
+				respBody, err := relayAnthropicResponse(w, resp)
 				if err != nil {
-					lg.LogError(fmt.Sprintf("[ANTHROPIC DIRECT] Decompression failed: %v", err))
-					http.Error(w, "Failed to decompress response", http.StatusInternalServerError)
+					lg.LogError(fmt.Sprintf("[ANTHROPIC DIRECT] %v", err))
+					http.Error(w, err.Error(), http.StatusBadGateway)
 					return
 				}
-				io.Copy(w, bytes.NewReader(respBody))
 
 				// Log response with preview and full body
 				duration := time.Since(startTime)
-				preview := string(respBody)
+				preview := respBody
 				if len(preview) > 200 {
 					preview = preview[:200] + "..."
 				}
-				lg.LogResponseWithBody(resp.StatusCode, r.URL.Path, duration, preview, string(respBody), sessionID, fullUUID, reqResult.RequestID, reqResult.SeqNum)
+				lg.LogResponseWithBody(resp.StatusCode, r.URL.Path, duration, preview, respBody, sessionID, fullUUID, reqResult.RequestID, reqResult.SeqNum)
 			}
 			return
 		}
@@ -4516,6 +4533,10 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 		}
 	})
 
+	mux.HandleFunc(countTokensPath, func(w http.ResponseWriter, r *http.Request) {
+		handleCountTokens(w, r, lg)
+	})
+
 	// Model discovery endpoint (used by Claude Desktop's gateway model picker,
 	// which GETs /v1/models at launch to auto-populate the model list). Serves
 	// the live Kiro catalog in Anthropic Models API shape. The `id` of each
@@ -4527,8 +4548,7 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 		// Answer CORS preflight: Claude Desktop is an Electron/Chromium app and
 		// may preflight the cross-origin discovery fetch before the real GET.
 		if r.Method == http.MethodOptions {
-			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-			w.WriteHeader(http.StatusNoContent)
+			answerPreflight(w, r, "GET, OPTIONS")
 			return
 		}
 		if r.Method != http.MethodGet {
@@ -4826,6 +4846,15 @@ func servedModelField(model string) string {
 	return " servedModel=" + model
 }
 
+// contextPctField is the " contextPct=<n>" part of a Parser log line, or
+// nothing when the backend sent no context percentage.
+func contextPctField(percentage float64, sent bool) string {
+	if !sent {
+		return ""
+	}
+	return fmt.Sprintf(" contextPct=%g", percentage)
+}
+
 func handleStreamRequestWithLogger(w http.ResponseWriter, anthropicReq AnthropicRequest, lg *logger.Logger, sessionID, requestID string, capturedEvents *[]CapturedSSEEvent) string {
 	return handleStreamRequestCtx(context.Background(), w, anthropicReq, lg, sessionID, requestID, capturedEvents)
 }
@@ -4876,6 +4905,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 	anthropicReq, recovered = withRecoveredTurns(anthropicReq)
 	cwReq := buildCodeWhispererRequest(anthropicReq, token)
 	cwReq.recoveredTurns = recovered
+	inputLimit := modelInputLimit(cwReq.ConversationState.CurrentMessage.UserInputMessage.ModelId)
 
 	// Keep the stable conversationId concurrency-safe: parallel Task subagents
 	// share the parent session id, so without this they'd all hit the backend on
@@ -5160,9 +5190,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 			// and the generic path below would label it overloaded_error (which
 			// the Anthropic SDK auto-retries), hiding the real cause behind a
 			// generic "API Error". Surface it as non-retryable with a clear fix.
-			sendNonRetryableErrorEvent(w, flusher, "Context too long: this conversation exceeds Kiro's input-size limit. "+
-				"Run /clear to start fresh or /compact to shrink the history, then retry. "+
-				"Trimming unused MCP servers also reduces per-request size.")
+			sendNonRetryableErrorEvent(w, flusher, contextTooLongMessage)
 		} else if requestBodyInvalid {
 			// Schema-invalid requests are deterministic. Preserve Kiro's detail but
 			// classify the error as non-retryable so the client does not resend it.
@@ -5237,7 +5265,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 				"model":         anthropicReq.Model,
 				"stop_reason":   nil,
 				"stop_sequence": nil,
-				"usage":         map[string]any{"input_tokens": inputTokens, "output_tokens": 0},
+				"usage":         usageObject(inputTokens, 0),
 			},
 		}, capturedEvents)
 		sendSSEEvent(w, flusher, "ping", map[string]string{"type": "ping"}, capturedEvents)
@@ -5312,7 +5340,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 			if len(events) == 0 {
 				continue
 			}
-			startMessage(len(cwReqBody) / 4) // approximate from the CodeWhisperer request size
+			startMessage(estimatedInputTokens(len(cwReqBody))) // the measured count comes with message_delta
 			restoreToolNames(events, toolNames)
 			emitter.push(events)
 		}
@@ -5380,6 +5408,10 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 				return ""
 			}
 			lg.LogError(fmt.Sprintf("Recovery request convId=%s failed: %v", convID, err))
+			if errors.Is(err, errContextTooLong) {
+				sendNonRetryableErrorEvent(w, flusher, contextTooLongMessage)
+				return ""
+			}
 			sendErrorEvent(w, flusher, "error", fmt.Errorf("CodeWhisperer Error on the request that recovers an interrupted response: %v", err))
 			return ""
 		}
@@ -5423,6 +5455,9 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 		recoveredTurns.put(recoveryKeys(recoveryScope(anthropicReq), ids, responseText.String()), hidden)
 	}
 
+	contextPct, hasContextPct := translator.ContextUsage()
+	inputTokens := inputTokensFor(contextPct, hasContextPct, inputLimit, len(cwReqBody))
+
 	if translator.Emitted() || emitter.next > 0 {
 		rememberReasoning(cwReq.ConversationState.CurrentMessage.UserInputMessage.ModelId, cwReq.scope,
 			translator.Reasoning(), translator.ToolUseIDs(), translator.Text())
@@ -5435,24 +5470,24 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 			lg.LogComparison(sessionID, requestID, fmt.Sprintf("Kiro: %d events, preview=%q (%d bytes), tools=%d",
 				eventCount, textPreview, rawResp.Len(), toolBlockCount))
 		} else {
-			lg.LogInfo(fmt.Sprintf("Parser: %d events, hasText=%v, hasToolUse=%v (tools=%d), queueWait=%s firstEvent=%s stopReason=%s reasoningChars=%d%s",
+			lg.LogInfo(fmt.Sprintf("Parser: %d events, hasText=%v, hasToolUse=%v (tools=%d), queueWait=%s firstEvent=%s stopReason=%s reasoningChars=%d%s%s",
 				eventCount, hasTextContent, toolBlockCount > 0, toolBlockCount,
 				queueWait.Round(time.Millisecond), firstEventAfter.Round(time.Millisecond),
 				backendStopReasonLabel(translator.BackendStopReason()), translator.ReasoningChars(),
-				servedModelField(translator.ServedModel())))
+				contextPctField(contextPct, hasContextPct), servedModelField(translator.ServedModel())))
 		}
 
 		sendSSEEvent(w, flusher, "message_delta", map[string]any{
 			"type":  "message_delta",
 			"delta": map[string]any{"stop_reason": translator.StopReason(), "stop_sequence": nil},
-			"usage": map[string]any{"output_tokens": estimatedOutputTokens(outputChars)},
+			"usage": usageObject(inputTokens, estimatedOutputTokens(outputChars)),
 		}, capturedEvents)
 		sendSSEEvent(w, flusher, "message_stop", map[string]any{"type": "message_stop"}, capturedEvents)
 	} else if translator.StopReason() == "max_tokens" {
 		// The model spent its whole output budget (on reasoning) before it
 		// wrote anything. Say so in a normal message instead of an error.
 		lg.LogError(outputLimitLogLine(translator.BackendStopReason(), translator.ReasoningChars(), rawResp.Len()))
-		startMessage(len(cwReqBody) / 4)
+		startMessage(estimatedInputTokens(len(cwReqBody)))
 		sendSSEEvent(w, flusher, "content_block_start", map[string]any{
 			"type":          "content_block_start",
 			"index":         0,
@@ -5467,7 +5502,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 		sendSSEEvent(w, flusher, "message_delta", map[string]any{
 			"type":  "message_delta",
 			"delta": map[string]any{"stop_reason": "max_tokens", "stop_sequence": nil},
-			"usage": map[string]any{"output_tokens": 0},
+			"usage": usageObject(inputTokens, 0),
 		}, capturedEvents)
 		sendSSEEvent(w, flusher, "message_stop", map[string]any{"type": "message_stop"}, capturedEvents)
 		responseText.WriteString(outputLimitNote)
@@ -5476,7 +5511,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 		lg.LogError(fmt.Sprintf("WARNING: Parser returned 0 events from %d bytes response (stopReason=%s reasoningChars=%d)",
 			rawResp.Len(), backendStopReasonLabel(translator.BackendStopReason()), translator.ReasoningChars()))
 		lg.LogError("Sending empty response due to no parsed events")
-		startMessage(0)
+		startMessage(estimatedInputTokens(len(cwReqBody)))
 		contentBlockStart := map[string]any{
 			"content_block": map[string]any{"text": "[Error: No response received from backend]", "type": "text"},
 			"index":         0,
@@ -5487,7 +5522,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 		sendSSEEvent(w, flusher, "message_delta", map[string]any{
 			"type":  "message_delta",
 			"delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil},
-			"usage": map[string]any{"output_tokens": 0},
+			"usage": usageObject(inputTokens, 0),
 		}, capturedEvents)
 		sendSSEEvent(w, flusher, "message_stop", map[string]any{"type": "message_stop"}, capturedEvents)
 		responseText.WriteString("[Error: No response received from backend]")
@@ -7788,6 +7823,7 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 	anthropicReq, recovered = withRecoveredTurns(anthropicReq)
 	cwReq := buildCodeWhispererRequest(anthropicReq, token)
 	cwReq.recoveredTurns = recovered
+	inputLimit := modelInputLimit(cwReq.ConversationState.CurrentMessage.UserInputMessage.ModelId)
 
 	// Concurrency-safe stable conversationId (see claimStableConversation). Must
 	// run before marshaling the body below.
@@ -8005,8 +8041,7 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 				anthropicReq.Model, cwReq.ConversationState.CurrentMessage.UserInputMessage.ModelId)
 		case resp.StatusCode == 400 && isContextLengthExceeded(cwRespBody):
 			errType = "invalid_request_error"
-			msg = "Context too long: this conversation exceeds Kiro's input-size limit. " +
-				"Run /clear to start fresh or /compact to shrink the history, then retry."
+			msg = contextTooLongMessage
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
@@ -8126,6 +8161,9 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 				return statusClientClosedRequest
 			}
 			logError(fmt.Sprintf("Recovery request (non-stream) convId=%s failed: %v", convID, serr))
+			if errors.Is(serr, errContextTooLong) {
+				return writeNonStreamError(w, lg, http.StatusBadRequest, "invalid_request_error", contextTooLongMessage)
+			}
 			return writeNonStreamError(w, lg, http.StatusBadGateway, "api_error",
 				fmt.Sprintf("CodeWhisperer Error on the request that recovers an interrupted response: %v", serr))
 		}
@@ -8166,9 +8204,10 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 	}
 
 	if lg != nil {
-		lg.LogInfo(fmt.Sprintf("Parser (non-stream): %d events, hasText=%v, hasToolUse=%v, stopReason=%s reasoningChars=%d%s [%s:%s]",
+		lg.LogInfo(fmt.Sprintf("Parser (non-stream): %d events, hasText=%v, hasToolUse=%v, stopReason=%s reasoningChars=%d%s%s [%s:%s]",
 			len(events), len(contexts) > toolCount, toolCount > 0,
 			backendStopReasonLabel(summary.BackendStopReason), summary.ReasoningChars,
+			contextPctField(summary.ContextUsagePercentage, summary.HasContextUsage),
 			servedModelField(summary.ServedModel), sessionID, requestID))
 	}
 
@@ -8189,11 +8228,10 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 		"stop_reason":   summary.StopReason,
 		"stop_sequence": nil,
 		"type":          "message",
-		// The same estimates as the streaming path: bytes / 4 (output rounded up).
-		"usage": map[string]any{
-			"input_tokens":  len(cwReqBody) / 4,
-			"output_tokens": estimatedOutputTokens(outputChars),
-		},
+		// The same counts as the streaming path's message_delta.
+		"usage": usageObject(
+			inputTokensFor(summary.ContextUsagePercentage, summary.HasContextUsage, inputLimit, len(cwReqBody)),
+			estimatedOutputTokens(outputChars)),
 	}
 
 	// Send response
@@ -8237,6 +8275,42 @@ func writeNonStreamJSON(w http.ResponseWriter, v any) error {
 		return err
 	}
 	return nil
+}
+
+// usageObject is the usage reported to the client. The cache fields are always
+// 0: Kiro does not say how much of a request it read from its cache.
+func usageObject(inputTokens, outputTokens int) map[string]any {
+	return map[string]any{
+		"input_tokens":                inputTokens,
+		"output_tokens":               outputTokens,
+		"cache_creation_input_tokens": 0,
+		"cache_read_input_tokens":     0,
+	}
+}
+
+// modelInputLimit is kiroModel's input token limit in the live catalog, 0 when
+// the catalog does not say. The handlers read it when the request starts, so a
+// catalog refresh never delays the end of a response.
+func modelInputLimit(kiroModel string) int {
+	entry, _ := modelCatalog.Lookup(kiroModel)
+	return entry.TokenLimits.MaxInputTokens
+}
+
+// inputTokensFor is the input usage of an answered request: the percentage of
+// the model's input limit Kiro reported, at most the limit itself, or the
+// estimate from the request's size when Kiro sent no percentage or the limit is
+// unknown. A percentage of 0 or less measures nothing: every request has input.
+func inputTokensFor(percentage float64, sent bool, inputLimit, requestBytes int) int {
+	if !sent || percentage <= 0 || inputLimit <= 0 {
+		return estimatedInputTokens(requestBytes)
+	}
+	return int(math.Round(min(percentage, 100) / 100 * float64(inputLimit)))
+}
+
+// estimatedInputTokens is the input usage estimated from a request's size:
+// bytes / 4.
+func estimatedInputTokens(requestBytes int) int {
+	return requestBytes / 4
 }
 
 // estimatedOutputTokens is the output usage reported to the client: bytes
@@ -8397,6 +8471,12 @@ func isInvalidBearerToken(body []byte) bool {
 		strings.Contains(s, "token expired") ||
 		strings.Contains(s, "invalid_token")
 }
+
+// contextTooLongMessage is what the client gets when the request exceeds Kiro's
+// input limit. Claude Code recognizes the case by the first words.
+const contextTooLongMessage = "prompt is too long: this conversation exceeds Kiro's input-size limit. " +
+	"Run /clear to start fresh or /compact to shrink the history, then retry. " +
+	"Trimming unused MCP servers also reduces per-request size."
 
 // isContextLengthExceeded reports whether a CodeWhisperer 400 body indicates the
 // request exceeded the backend's input-size limit. Retrying an oversized request

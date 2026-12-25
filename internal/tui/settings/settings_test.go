@@ -207,6 +207,25 @@ func TestThinkingModeSettingDefaultsToClientAndApplies(t *testing.T) {
 	}
 }
 
+func TestToolSearchSettingDefaultsOnAndApplies(t *testing.T) {
+	orig := config.Get()
+	config.Set(config.Default())
+	t.Cleanup(func() { config.Set(orig) })
+
+	m := New(120, 40, false)
+	s := findAdvancedSetting(m, "advanced.tool_search")
+	if s == nil {
+		t.Fatal("advanced.tool_search setting not found")
+	}
+	if s.Type != TypeToggle || s.Value != "true" || s.ExtendedHelp.DefaultValue != "true" {
+		t.Fatalf("type = %v, value = %q, default = %q, want a toggle that is on", s.Type, s.Value, s.ExtendedHelp.DefaultValue)
+	}
+	m.applySetting(Setting{Key: "advanced.tool_search", Value: "false"})
+	if m.config.Advanced.ToolSearch {
+		t.Fatal("the setting must turn tool search off")
+	}
+}
+
 // max_concurrent_requests accepts any value from 1 up, like config.yaml: the
 // screen neither caps it nor claims a range it does not enforce.
 func TestMaxConcurrentRequestsSettingHasNoUpperBound(t *testing.T) {

@@ -123,7 +123,8 @@ headers.
 1. Extract messages from Anthropic format
 2. Convert to CodeWhisperer conversation history
 3. Map model names (e.g., `claude-sonnet-4-20250514` → `CLAUDE_SONNET_4_20250514_V1_0`)
-4. Transform tool definitions to CodeWhisperer format
+4. Leave out the tools the client has not loaded yet (see Tool search below) and
+   transform the other definitions to CodeWhisperer format
 5. Add current Kiro protocol fields (`agentTaskType`, `additionalModelRequestFields`
    with `thinking`, `output_config.effort` and `max_tokens`, and `envState` when
    Claude Code sends an `<env>` system block)
@@ -181,6 +182,7 @@ a positive `max_tokens`, the proxy sends it clamped to the schema's `minimum` an
 
 Reasoning frames (`text`, `signature`, `redactedContent`), `contextUsagePercentage`
 and metering frames produce no client events and do not take a block index.
+The context percentage goes into `usage` (see Usage below).
 Reasoning is not forwarded to the client. The proxy counts its characters and
 keeps it to give it back to the backend on later turns (see below).
 
@@ -299,7 +301,7 @@ the keys are scoped to its conversation) and logs one info line starting with
 that carries no reasoning and still gets that reason is not resent; the client
 gets a non-retryable error.
 
-The request log line ends with `reasoningAttached=<turns> reasoningBytes=<bytes>`.
+The request log line shows `reasoningAttached=<turns> reasoningBytes=<bytes>`.
 When a response frame carries a `modelId`, the `Parser:` line ends with
 `servedModel=<id>`, the last one seen; this is how to learn which model `auto`
 picked.
@@ -330,9 +332,9 @@ A streaming request (`"stream": true`) is forwarded frame by frame. `parser.Read
 - While the stream is silent the proxy sends a `ping` event every `network.stream_keepalive_interval` (default 15s, `0` turns the pings off), including the time before the backend's first byte, so a `ping` can arrive before `message_start`. The value is read when a request starts, so a change in the settings screen applies to the next request. Without the pings, a client that hears nothing for minutes gives up and resends the whole request while the first one is still running.
 - When the client disconnects, the backend request is cancelled (streaming and non-streaming) and its slot in `max_concurrent_requests` is freed. A streaming request that is still waiting for a slot stops waiting and never reaches the backend, and a retry backoff ends at once. Whether Kiro stops charging for a generation cancelled midway has not been measured.
 - Each streaming write (event frames and pings) has a 60-second write deadline; the servers have no global write timeout, which would cut long streams. A client that stops reading without closing makes a write miss its deadline, and the proxy then treats it as disconnected: nothing more is written and the backend request is cancelled as above. A non-streaming answer is written and flushed under the same 60-second deadline, which is cleared afterwards, so a client that stops reading cannot hold that handler either.
-- The log line `Parser: N events, ... queueWait=… firstEvent=… stopReason=… reasoningChars=…` shows how long the request waited for a concurrency slot, how long the backend took to produce its first content, the stop reason as the backend sent it (`none` when it sent none) and how many characters of reasoning it produced. A trailing `servedModel=…` names the model the backend said served the response, when it said.
+- The log line `Parser: N events, ... queueWait=… firstEvent=… stopReason=… reasoningChars=…` shows how long the request waited for a concurrency slot, how long the backend took to produce its first content, the stop reason as the backend sent it (`none` when it sent none) and how many characters of reasoning it produced. `contextPct=…` is the context percentage Kiro reported, when it did. A trailing `servedModel=…` names the model the backend said served the response, when it said.
 
-Non-streaming requests (`"stream": false`) still read the whole backend response and translate it with `parser.ParseEventsWithSummary`, which also returns the stop reason and the reasoning size. Their log line is `Parser (non-stream): N events, hasText=…, hasToolUse=…, stopReason=… reasoningChars=…`, with `servedModel=…` when the backend named a model. The answer's `content` keeps the arrival order: one `text` block per run of text and one `tool_use` block per tool call, each with its own `id`, `name` and `input`. A tool call with no input gets `input: {}`. A tool call whose input the backend sent as JSON that does not parse is not turned into an empty input: the proxy logs an error line naming the tool, its id and the parse error, and answers `502` with an `api_error` envelope saying the backend sent malformed tool input. The streaming path forwards the backend's input fragments unchanged as `input_json_delta` events, and the client parses the assembled JSON itself.
+Non-streaming requests (`"stream": false`) still read the whole backend response and translate it with `parser.ParseEventsWithSummary`, which also returns the stop reason and the reasoning size. Their log line is `Parser (non-stream): N events, hasText=…, hasToolUse=…, stopReason=… reasoningChars=…`, with `contextPct=…` and `servedModel=…` when the backend sent them. The answer's `content` keeps the arrival order: one `text` block per run of text and one `tool_use` block per tool call, each with its own `id`, `name` and `input`. A tool call with no input gets `input: {}`. A tool call whose input the backend sent as JSON that does not parse is not turned into an empty input: the proxy logs an error line naming the tool, its id and the parse error, and answers `502` with an `api_error` envelope saying the backend sent malformed tool input. The streaming path forwards the backend's input fragments unchanged as `input_json_delta` events, and the client parses the assembled JSON itself.
 
 A non-streaming response that breaks while it is being read is logged as `CodeWhisperer response read failed (non-stream) convId=… after N bytes, … since sent, backend silent …: <error>` and answered with an `api_error` envelope (`500`, which Claude Code resends). The streaming path logs the same timings on its `CodeWhisperer response read failed` line.
 
@@ -349,7 +351,51 @@ The proxy recovers an interrupted response the way the Kiro clients do (`recover
 - **Path 3** (`[ERR] Interrupted response ... path 3`): the switch is off, or 3 recoveries were already made. After 3 recoveries, after an idle cut, or after a cut by the output limit, the client gets an error it does not resend, because sending the same request again ends the same way: a non-retryable `invalid_request_error` event on a stream, a `400 invalid_request_error` without streaming. With the switch off, a stream broken some other way (no idle silence) still fails as `overloaded_error`, which Claude Code resends, and without streaming as `500 api_error`.
 - The hidden exchange (the turns of path 2 and the texts the client received during interrupted attempts) is stored per session and conversation, keyed by the tool use ids of the message the client recorded for that response, or by its text when it has none; at most 256 entries and 16 MiB together (the oldest go first), six hours each. Without streaming, each attempt's text stays its own text block in the answer, as on the stream path, so the next request can move the first one into the hidden turn whole. Every later request of the conversation gets the exchange back in its history before that message, with those texts moved into the hidden turns, so every tool result in the history answers a tool use before it. The request metrics line counts it as `recoveredTurns=N`. The credits of every attempt are logged, on both paths.
 
-Kiro reports no token counts, so `usage` is an estimate, the same on both paths: `input_tokens` is the size of the request sent to the backend in bytes / 4, `output_tokens` the bytes of text and tool input / 4, rounded up so an answer with any text never reports 0. `input_tokens` stays rounded down: a request body is never a few bytes.
+#### Usage
+
+Kiro reports no token counts. It reports how full the model's context is, in a `contextUsagePercentage` frame, and the proxy turns that into `input_tokens`: percentage / 100 × the model's `maxInputTokens` in the live catalog, rounded and never above that limit. When several frames carry a percentage the last one counts, and after a recovery the last attempt's. A value that is not a number is ignored. When Kiro sends no percentage or one of 0 or less, or the catalog has no limit for the model, `input_tokens` is an estimate: the size of the request sent to the backend in bytes / 4, rounded down.
+
+`output_tokens` is always an estimate: the bytes of text and tool input / 4, rounded up so an answer with any text never reports 0.
+
+`usage` has the same four fields everywhere. `cache_creation_input_tokens` and `cache_read_input_tokens` are always 0, because Kiro does not say how much of a request it read from its cache.
+
+- `message_start` goes out before Kiro reports the percentage, so it carries the estimated `input_tokens` and `output_tokens: 0`.
+- `message_delta` carries the final `input_tokens` and `output_tokens`.
+- A non-streaming answer carries the same final values.
+
+The `Parser:` log line shows the percentage as `contextPct=…` when it arrived.
+
+Whether Kiro's percentage is relative to the catalog's `maxInputTokens` has not been measured. The first real request after installing this version settles it: `contextPct` / 100 × the model's limit should be close to `approxInputTokens` on the request's `Request` line. A result several times larger or smaller means Kiro uses another limit for that model.
+
+### Token counting (count_tokens.go)
+
+`POST /v1/messages/count_tokens` answers `{"input_tokens": N}`, where N is the size of the client's request in bytes / 4. With `advanced.tool_search` on, the deferred tools that `/v1/messages` would leave out are not counted (see Tool search below). When the request carries the session `metadata` that finds a recovered exchange, the turns of that exchange are counted, and so is a deferred tool the model called only in them. It does not contact Kiro, spend credits or read the token. The count comes from the client's request because building the Kiro request has side effects: it can refresh the model catalog, which calls Kiro, and it marks stored reasoning as recently used. The size therefore differs from that of the translated request.
+
+With `advanced.anthropic_direct` on, the request is forwarded to Anthropic's own `/v1/messages/count_tokens` and the client gets that answer unchanged, as `/v1/messages` does in that mode.
+
+The request and its answer are logged like those of `/v1/messages`, so they show in the dashboard. CORS works as on `/v1/models`: every answer carries `Access-Control-Allow-Origin: *`, and `OPTIONS` gets a `204` that allows `POST, OPTIONS` (`GET, OPTIONS` on `/v1/models`) and the headers named in `Access-Control-Request-Headers`. When the preflight names none it allows `content-type`, `authorization`, `x-api-key`, `anthropic-version` and `anthropic-beta`.
+
+Errors use the Anthropic envelope. The type is `invalid_request_error` for a `405` (any method other than POST and OPTIONS) and for a `400` (a body that does not parse or has no `model` or no `messages`).
+
+### Request size limit
+
+`/v1/messages` and `/v1/messages/count_tokens` read at most 256 MB of body. A larger request gets a `413` with an Anthropic envelope of type `request_too_large` and nothing is sent to the backend.
+
+### Tool search (tool_search.go, `advanced.tool_search`)
+
+Claude Code marks the tools it has not loaded with `defer_loading: true` and gives the model a `ToolSearch` tool. A `ToolSearch` result is a `tool_result` whose content is a list of `tool_reference` blocks, each naming a tool. The Anthropic API keeps a deferred tool's definition away from the model until a reference names it. Kiro has no equivalent, so the proxy filters the tools before it builds the request. It sends:
+
+- every tool without `defer_loading`;
+- a deferred tool named by a `tool_reference` in a tool result of any message;
+- a deferred tool that the model already called in the history.
+
+The filter runs before the `network.max_tools_per_request` cut, so a deferred tool never takes the place of one in use. The request log line counts the tools left out as `deferredTools=N`. With the switch off every tool is sent, as before.
+
+In the tool result Kiro receives, each `tool_reference` becomes a line of text, `Tool loaded: <tool_name>`, in the current message, in the history and in `tool_mode: none_text`. This happens with the switch on or off.
+
+### Context exceeded
+
+When Kiro rejects a request because it is too long, the client gets an `invalid_request_error` whose message starts with `prompt is too long`, the words Claude Code recognizes, followed by what to do. Streaming sends it as an `error` event and non-streaming as a `400`. A recovery request that exceeds the limit gets the same error.
 
 ## Credit-Efficiency Optimizations
 
