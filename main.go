@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
@@ -4826,6 +4827,15 @@ func servedModelField(model string) string {
 	return " servedModel=" + model
 }
 
+// contextPctField is the " contextPct=<n>" part of a Parser log line, or
+// nothing when the backend sent no context percentage.
+func contextPctField(percentage float64, sent bool) string {
+	if !sent {
+		return ""
+	}
+	return fmt.Sprintf(" contextPct=%g", percentage)
+}
+
 func handleStreamRequestWithLogger(w http.ResponseWriter, anthropicReq AnthropicRequest, lg *logger.Logger, sessionID, requestID string, capturedEvents *[]CapturedSSEEvent) string {
 	return handleStreamRequestCtx(context.Background(), w, anthropicReq, lg, sessionID, requestID, capturedEvents)
 }
@@ -4876,6 +4886,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 	anthropicReq, recovered = withRecoveredTurns(anthropicReq)
 	cwReq := buildCodeWhispererRequest(anthropicReq, token)
 	cwReq.recoveredTurns = recovered
+	inputLimit := modelInputLimit(cwReq.ConversationState.CurrentMessage.UserInputMessage.ModelId)
 
 	// Keep the stable conversationId concurrency-safe: parallel Task subagents
 	// share the parent session id, so without this they'd all hit the backend on
@@ -5237,7 +5248,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 				"model":         anthropicReq.Model,
 				"stop_reason":   nil,
 				"stop_sequence": nil,
-				"usage":         map[string]any{"input_tokens": inputTokens, "output_tokens": 0},
+				"usage":         usageObject(inputTokens, 0),
 			},
 		}, capturedEvents)
 		sendSSEEvent(w, flusher, "ping", map[string]string{"type": "ping"}, capturedEvents)
@@ -5312,7 +5323,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 			if len(events) == 0 {
 				continue
 			}
-			startMessage(len(cwReqBody) / 4) // approximate from the CodeWhisperer request size
+			startMessage(estimatedInputTokens(len(cwReqBody))) // the measured count comes with message_delta
 			restoreToolNames(events, toolNames)
 			emitter.push(events)
 		}
@@ -5423,6 +5434,9 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 		recoveredTurns.put(recoveryKeys(recoveryScope(anthropicReq), ids, responseText.String()), hidden)
 	}
 
+	contextPct, hasContextPct := translator.ContextUsage()
+	inputTokens := inputTokensFor(contextPct, hasContextPct, inputLimit, len(cwReqBody))
+
 	if translator.Emitted() || emitter.next > 0 {
 		rememberReasoning(cwReq.ConversationState.CurrentMessage.UserInputMessage.ModelId, cwReq.scope,
 			translator.Reasoning(), translator.ToolUseIDs(), translator.Text())
@@ -5435,24 +5449,24 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 			lg.LogComparison(sessionID, requestID, fmt.Sprintf("Kiro: %d events, preview=%q (%d bytes), tools=%d",
 				eventCount, textPreview, rawResp.Len(), toolBlockCount))
 		} else {
-			lg.LogInfo(fmt.Sprintf("Parser: %d events, hasText=%v, hasToolUse=%v (tools=%d), queueWait=%s firstEvent=%s stopReason=%s reasoningChars=%d%s",
+			lg.LogInfo(fmt.Sprintf("Parser: %d events, hasText=%v, hasToolUse=%v (tools=%d), queueWait=%s firstEvent=%s stopReason=%s reasoningChars=%d%s%s",
 				eventCount, hasTextContent, toolBlockCount > 0, toolBlockCount,
 				queueWait.Round(time.Millisecond), firstEventAfter.Round(time.Millisecond),
 				backendStopReasonLabel(translator.BackendStopReason()), translator.ReasoningChars(),
-				servedModelField(translator.ServedModel())))
+				contextPctField(contextPct, hasContextPct), servedModelField(translator.ServedModel())))
 		}
 
 		sendSSEEvent(w, flusher, "message_delta", map[string]any{
 			"type":  "message_delta",
 			"delta": map[string]any{"stop_reason": translator.StopReason(), "stop_sequence": nil},
-			"usage": map[string]any{"output_tokens": estimatedOutputTokens(outputChars)},
+			"usage": usageObject(inputTokens, estimatedOutputTokens(outputChars)),
 		}, capturedEvents)
 		sendSSEEvent(w, flusher, "message_stop", map[string]any{"type": "message_stop"}, capturedEvents)
 	} else if translator.StopReason() == "max_tokens" {
 		// The model spent its whole output budget (on reasoning) before it
 		// wrote anything. Say so in a normal message instead of an error.
 		lg.LogError(outputLimitLogLine(translator.BackendStopReason(), translator.ReasoningChars(), rawResp.Len()))
-		startMessage(len(cwReqBody) / 4)
+		startMessage(estimatedInputTokens(len(cwReqBody)))
 		sendSSEEvent(w, flusher, "content_block_start", map[string]any{
 			"type":          "content_block_start",
 			"index":         0,
@@ -5467,7 +5481,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 		sendSSEEvent(w, flusher, "message_delta", map[string]any{
 			"type":  "message_delta",
 			"delta": map[string]any{"stop_reason": "max_tokens", "stop_sequence": nil},
-			"usage": map[string]any{"output_tokens": 0},
+			"usage": usageObject(inputTokens, 0),
 		}, capturedEvents)
 		sendSSEEvent(w, flusher, "message_stop", map[string]any{"type": "message_stop"}, capturedEvents)
 		responseText.WriteString(outputLimitNote)
@@ -5476,7 +5490,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 		lg.LogError(fmt.Sprintf("WARNING: Parser returned 0 events from %d bytes response (stopReason=%s reasoningChars=%d)",
 			rawResp.Len(), backendStopReasonLabel(translator.BackendStopReason()), translator.ReasoningChars()))
 		lg.LogError("Sending empty response due to no parsed events")
-		startMessage(0)
+		startMessage(estimatedInputTokens(len(cwReqBody)))
 		contentBlockStart := map[string]any{
 			"content_block": map[string]any{"text": "[Error: No response received from backend]", "type": "text"},
 			"index":         0,
@@ -5487,7 +5501,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 		sendSSEEvent(w, flusher, "message_delta", map[string]any{
 			"type":  "message_delta",
 			"delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil},
-			"usage": map[string]any{"output_tokens": 0},
+			"usage": usageObject(inputTokens, 0),
 		}, capturedEvents)
 		sendSSEEvent(w, flusher, "message_stop", map[string]any{"type": "message_stop"}, capturedEvents)
 		responseText.WriteString("[Error: No response received from backend]")
@@ -7788,6 +7802,7 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 	anthropicReq, recovered = withRecoveredTurns(anthropicReq)
 	cwReq := buildCodeWhispererRequest(anthropicReq, token)
 	cwReq.recoveredTurns = recovered
+	inputLimit := modelInputLimit(cwReq.ConversationState.CurrentMessage.UserInputMessage.ModelId)
 
 	// Concurrency-safe stable conversationId (see claimStableConversation). Must
 	// run before marshaling the body below.
@@ -8166,9 +8181,10 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 	}
 
 	if lg != nil {
-		lg.LogInfo(fmt.Sprintf("Parser (non-stream): %d events, hasText=%v, hasToolUse=%v, stopReason=%s reasoningChars=%d%s [%s:%s]",
+		lg.LogInfo(fmt.Sprintf("Parser (non-stream): %d events, hasText=%v, hasToolUse=%v, stopReason=%s reasoningChars=%d%s%s [%s:%s]",
 			len(events), len(contexts) > toolCount, toolCount > 0,
 			backendStopReasonLabel(summary.BackendStopReason), summary.ReasoningChars,
+			contextPctField(summary.ContextUsagePercentage, summary.HasContextUsage),
 			servedModelField(summary.ServedModel), sessionID, requestID))
 	}
 
@@ -8189,11 +8205,10 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 		"stop_reason":   summary.StopReason,
 		"stop_sequence": nil,
 		"type":          "message",
-		// The same estimates as the streaming path: bytes / 4 (output rounded up).
-		"usage": map[string]any{
-			"input_tokens":  len(cwReqBody) / 4,
-			"output_tokens": estimatedOutputTokens(outputChars),
-		},
+		// The same counts as the streaming path's message_delta.
+		"usage": usageObject(
+			inputTokensFor(summary.ContextUsagePercentage, summary.HasContextUsage, inputLimit, len(cwReqBody)),
+			estimatedOutputTokens(outputChars)),
 	}
 
 	// Send response
@@ -8237,6 +8252,41 @@ func writeNonStreamJSON(w http.ResponseWriter, v any) error {
 		return err
 	}
 	return nil
+}
+
+// usageObject is the usage reported to the client. The cache fields are always
+// 0: Kiro does not say how much of a request it read from its cache.
+func usageObject(inputTokens, outputTokens int) map[string]any {
+	return map[string]any{
+		"input_tokens":                inputTokens,
+		"output_tokens":               outputTokens,
+		"cache_creation_input_tokens": 0,
+		"cache_read_input_tokens":     0,
+	}
+}
+
+// modelInputLimit is kiroModel's input token limit in the live catalog, 0 when
+// the catalog does not say. The handlers read it when the request starts, so a
+// catalog refresh never delays the end of a response.
+func modelInputLimit(kiroModel string) int {
+	entry, _ := modelCatalog.Lookup(kiroModel)
+	return entry.TokenLimits.MaxInputTokens
+}
+
+// inputTokensFor is the input usage of an answered request: the percentage of
+// the model's input limit Kiro reported, or the estimate from the request's
+// size when Kiro sent no percentage or the limit is unknown.
+func inputTokensFor(percentage float64, sent bool, inputLimit, requestBytes int) int {
+	if !sent || inputLimit <= 0 {
+		return estimatedInputTokens(requestBytes)
+	}
+	return int(math.Round(percentage / 100 * float64(inputLimit)))
+}
+
+// estimatedInputTokens is the input usage estimated from a request's size:
+// bytes / 4.
+func estimatedInputTokens(requestBytes int) int {
+	return requestBytes / 4
 }
 
 // estimatedOutputTokens is the output usage reported to the client: bytes

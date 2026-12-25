@@ -444,7 +444,7 @@ func TestStreamShortAnswerReportsOneOutputToken(t *testing.T) {
 	handleStreamRequestWithLogger(rec, testRequest(), logger.NewLogger(50), "sess", "req", nil)
 
 	body := rec.String()
-	if !strings.Contains(body, `"usage":{"output_tokens":1}`) {
+	if !strings.Contains(body, `"output_tokens":1}`) {
 		t.Fatalf("message_delta should report output_tokens 1; body:\n%s", body)
 	}
 }

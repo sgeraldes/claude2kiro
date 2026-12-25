@@ -23,8 +23,9 @@ func (b ReasoningBlock) Forwardable() bool {
 }
 
 // responseCollector gathers what a response says besides its client events:
-// the last reasoning block, the tool use ids, the assistant text and the model
-// the backend says served it. Both translators feed it every parsed frame.
+// the last reasoning block, the tool use ids, the assistant text, the model
+// the backend says served it and how full it says the context is. Both
+// translators feed it every parsed frame.
 type responseCollector struct {
 	reasoning      ReasoningBlock
 	contentStarted bool // assistant text or a tool call came after the current block began
@@ -32,6 +33,16 @@ type responseCollector struct {
 	seenTool       map[string]bool
 	text           strings.Builder
 	servedModel    string
+	contextUsage   *float64 // last contextUsagePercentage; nil when none came
+}
+
+// contextUsagePercentage is the last percentage the backend sent, and whether
+// it sent one.
+func (c *responseCollector) contextUsagePercentage() (float64, bool) {
+	if c.contextUsage == nil {
+		return 0, false
+	}
+	return *c.contextUsage, true
 }
 
 // isReasoningFrame reports a frame that carries reasoning and no assistant
@@ -50,6 +61,9 @@ func (e assistantResponseEvent) hasRedacted() bool {
 func (c *responseCollector) observe(evt assistantResponseEvent) {
 	if evt.ModelId != "" {
 		c.servedModel = evt.ModelId
+	}
+	if evt.ContextUsagePercentage != nil {
+		c.contextUsage = evt.ContextUsagePercentage
 	}
 	if evt.Content != "" {
 		c.contentStarted = true

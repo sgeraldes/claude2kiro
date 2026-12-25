@@ -72,7 +72,7 @@ func NewStreamTranslator() *StreamTranslator {
 // Translate returns the events one frame payload produces. Frames that carry
 // no assistant content (reasoning, signature, stop reason, context usage,
 // metering, unparseable payloads) produce none; the stop reason, the size of
-// the reasoning and the reasoning itself are recorded.
+// the reasoning, the reasoning itself and the context usage are recorded.
 func (t *StreamTranslator) Translate(payload []byte) []SSEEvent {
 	var evt assistantResponseEvent
 	if err := json.Unmarshal(payload, &evt); err != nil {
@@ -176,6 +176,12 @@ func (t *StreamTranslator) Text() string { return t.collector.text.String() }
 
 // ServedModel is the last modelId a frame carried, "" when none did.
 func (t *StreamTranslator) ServedModel() string { return t.collector.servedModel }
+
+// ContextUsage is the last contextUsagePercentage the backend sent, and
+// whether it sent one.
+func (t *StreamTranslator) ContextUsage() (percentage float64, ok bool) {
+	return t.collector.contextUsagePercentage()
+}
 
 // Emitted reports whether any frame produced an event.
 func (t *StreamTranslator) Emitted() bool { return t.emitted }
