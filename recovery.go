@@ -655,7 +655,7 @@ func sendRecoveryRequest(ctx context.Context, cfg *config.Config, token TokenDat
 		errBody, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode == http.StatusBadRequest && isContextLengthExceeded(errBody) {
-			return nil, fmt.Errorf("%w: %s", errContextTooLong, strings.TrimSpace(string(errBody)))
+			return nil, fmt.Errorf("%w: %s - %s", errContextTooLong, strings.TrimSpace(string(errBody)), contextTooLongHint)
 		}
 		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
 	}

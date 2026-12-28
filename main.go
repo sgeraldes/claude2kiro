@@ -5174,7 +5174,11 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 		if cfg.Advanced.DebugMode {
 			debug.WriteDebugFileWithScrub("cw-FAILED", cwReqBody)
 		}
-		lg.LogError(fmt.Sprintf("FINAL ERROR convId=%s status=%d: %s", shortID(cwReq.ConversationState.ConversationId), resp.StatusCode, string(body)))
+		finalError := fmt.Sprintf("FINAL ERROR convId=%s status=%d: %s", shortID(cwReq.ConversationState.ConversationId), resp.StatusCode, string(body))
+		if contextTooLong {
+			finalError += " - " + contextTooLongHint
+		}
+		lg.LogError(finalError)
 
 		if resp.StatusCode == 403 && isInvalidBearerToken(body) {
 			switch {
@@ -5189,8 +5193,9 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 			// The request exceeded Kiro's input-size limit. Retrying can't help,
 			// and the generic path below would label it overloaded_error (which
 			// the Anthropic SDK auto-retries), hiding the real cause behind a
-			// generic "API Error". Surface it as non-retryable with a clear fix.
-			sendNonRetryableErrorEvent(w, flusher, contextTooLongMessage)
+			// generic "API Error". Surface it as non-retryable, in the words the
+			// client acts on.
+			sendNonRetryableErrorEvent(w, flusher, contextTooLongMessage(len(cwReqBody), inputLimit))
 		} else if requestBodyInvalid {
 			// Schema-invalid requests are deterministic. Preserve Kiro's detail but
 			// classify the error as non-retryable so the client does not resend it.
@@ -5409,7 +5414,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 			}
 			lg.LogError(fmt.Sprintf("Recovery request convId=%s failed: %v", convID, err))
 			if errors.Is(err, errContextTooLong) {
-				sendNonRetryableErrorEvent(w, flusher, contextTooLongMessage)
+				sendNonRetryableErrorEvent(w, flusher, contextTooLongMessage(len(cwReqBody), inputLimit))
 				return ""
 			}
 			sendErrorEvent(w, flusher, "error", fmt.Errorf("CodeWhisperer Error on the request that recovers an interrupted response: %v", err))
@@ -8029,9 +8034,12 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 	// parsed as a binary event stream yields zero events, which used to come
 	// back as a 200 with empty content — invisible to the client.
 	if resp.StatusCode != http.StatusOK {
-		if lg != nil {
-			lg.LogError(fmt.Sprintf("Non-stream CodeWhisperer error status=%d: %s", resp.StatusCode, string(cwRespBody)))
+		contextTooLong := resp.StatusCode == 400 && isContextLengthExceeded(cwRespBody)
+		errorLine := fmt.Sprintf("Non-stream CodeWhisperer error status=%d: %s", resp.StatusCode, string(cwRespBody))
+		if contextTooLong {
+			errorLine += " - " + contextTooLongHint
 		}
+		logError(errorLine)
 		errType := "api_error"
 		msg := fmt.Sprintf("CodeWhisperer error (status %d): %s", resp.StatusCode, strings.TrimSpace(string(cwRespBody)))
 		switch {
@@ -8039,9 +8047,9 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 			errType = "invalid_request_error"
 			msg = modelUnavailableMessage(
 				anthropicReq.Model, cwReq.ConversationState.CurrentMessage.UserInputMessage.ModelId)
-		case resp.StatusCode == 400 && isContextLengthExceeded(cwRespBody):
+		case contextTooLong:
 			errType = "invalid_request_error"
-			msg = contextTooLongMessage
+			msg = contextTooLongMessage(len(cwReqBody), inputLimit)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
@@ -8162,7 +8170,7 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 			}
 			logError(fmt.Sprintf("Recovery request (non-stream) convId=%s failed: %v", convID, serr))
 			if errors.Is(serr, errContextTooLong) {
-				return writeNonStreamError(w, lg, http.StatusBadRequest, "invalid_request_error", contextTooLongMessage)
+				return writeNonStreamError(w, lg, http.StatusBadRequest, "invalid_request_error", contextTooLongMessage(len(cwReqBody), inputLimit))
 			}
 			return writeNonStreamError(w, lg, http.StatusBadGateway, "api_error",
 				fmt.Sprintf("CodeWhisperer Error on the request that recovers an interrupted response: %v", serr))
@@ -8472,11 +8480,25 @@ func isInvalidBearerToken(body []byte) bool {
 		strings.Contains(s, "invalid_token")
 }
 
-// contextTooLongMessage is what the client gets when the request exceeds Kiro's
-// input limit. Claude Code recognizes the case by the first words.
-const contextTooLongMessage = "prompt is too long: this conversation exceeds Kiro's input-size limit. " +
-	"Run /clear to start fresh or /compact to shrink the history, then retry. " +
-	"Trimming unused MCP servers also reduces per-request size."
+// contextTooLongMessage is what the client gets when Kiro rejects a request of
+// requestBytes as too long. Claude Code matches the whole text and reads both
+// numbers to know how much to trim, so nothing may be added to it. Kiro names
+// no numbers: the first is the size estimate, raised above the second when it
+// falls short, and the second is the model's input limit, or one less than the
+// estimate when the catalog has none (inputLimit 0).
+func contextTooLongMessage(requestBytes, inputLimit int) string {
+	tokens := estimatedInputTokens(requestBytes)
+	limit := inputLimit
+	if limit <= 0 {
+		limit = max(tokens-1, 1)
+	}
+	return fmt.Sprintf("prompt is too long: %d tokens > %d maximum", max(tokens, limit+1), limit)
+}
+
+// contextTooLongHint is the advice for a person; it goes to the log because
+// the client's message has no room for it.
+const contextTooLongHint = "The conversation exceeds Kiro's input-size limit: run /compact to shrink the history or /clear to start fresh, then retry. " +
+	"Removing unused MCP servers also makes every request smaller."
 
 // isContextLengthExceeded reports whether a CodeWhisperer 400 body indicates the
 // request exceeded the backend's input-size limit. Retrying an oversized request
