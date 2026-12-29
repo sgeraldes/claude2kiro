@@ -46,7 +46,8 @@ type keepaliveWriter struct {
 	onGone       func()
 	gone         bool
 	status       int  // the status the client got, 0 while nothing was sent
-	ended        bool // writeError answered; nothing more may be written
+	flushed      bool // a flush succeeded, so the status left the buffers
+	ended        bool // writeError took the response; nothing more may be written
 	lastWrite    time.Time
 
 	done     chan struct{}
@@ -96,9 +97,11 @@ func (k *keepaliveWriter) Write(p []byte) (int, error) {
 }
 
 // writeError answers the request with a plain HTTP error, a JSON body instead
-// of an event stream, when nothing has been sent yet, and reports whether it
-// did. It runs under the lock the pings take, so a ping goes out either before
-// it, and then the stream has started and this returns false, or never.
+// of an event stream, when nothing has been sent yet. It runs under the lock
+// the pings take, so a ping goes out either before it, and then the stream has
+// started and this returns false, or never. True means the response is taken:
+// the error went out, or its write failed and the client is gone (sentStatus
+// is then 0). Either way the caller must not send an SSE event after it.
 func (k *keepaliveWriter) writeError(status int, body []byte) bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -112,7 +115,8 @@ func (k *keepaliveWriter) writeError(status int, body []byte) bool {
 	h.Del("Connection")
 	k.commit(status)
 	k.w.WriteHeader(status)
-	// A failed write marks the client gone, as for a ping.
+	// A failed write marks the client gone, as for a ping, and that takes the
+	// status back.
 	if _, err := k.writeLocked(body); err == nil {
 		k.flushLocked()
 	}
@@ -145,12 +149,12 @@ func (k *keepaliveWriter) writeLocked(p []byte) (int, error) {
 	if !k.setDeadline(time.Now().Add(k.writeTimeout)) {
 		return 0, errStreamClientGone
 	}
-	k.commit(http.StatusOK)
 	n, err := k.w.Write(p)
 	if err != nil {
 		k.markGone()
 		return n, err
 	}
+	k.commit(http.StatusOK)
 	k.setDeadline(time.Time{})
 	return n, nil
 }
@@ -160,11 +164,12 @@ func (k *keepaliveWriter) flushLocked() {
 	if k.gone || !k.setDeadline(time.Now().Add(k.writeTimeout)) {
 		return
 	}
-	k.commit(http.StatusOK) // a flush sends the headers
 	if err := k.rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		k.markGone()
 		return
 	}
+	k.commit(http.StatusOK) // a flush sends the headers
+	k.flushed = true
 	k.setDeadline(time.Time{})
 }
 
@@ -181,12 +186,17 @@ func (k *keepaliveWriter) setDeadline(t time.Time) bool {
 }
 
 // markGone records that the client is unreachable and tells the handler once.
-// Callers hold mu.
+// A status that was never flushed did not reach the client, so it is taken
+// back: net/http buffers a small write, and only its flush shows the broken
+// connection. Callers hold mu.
 func (k *keepaliveWriter) markGone() {
 	if k.gone {
 		return
 	}
 	k.gone = true
+	if !k.flushed {
+		k.status = 0
+	}
 	if k.onGone != nil {
 		k.onGone()
 	}
