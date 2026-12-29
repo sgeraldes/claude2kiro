@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -185,5 +186,36 @@ func TestRequestLogHeadersCapabilityIsDeclared(t *testing.T) {
 	var report struct{ Capabilities []string }
 	if err := json.Unmarshal(js.Bytes(), &report); err != nil || !slices.Equal(report.Capabilities, []string{name}) {
 		t.Errorf("doctor --json declares %v, err %v; want %q", report.Capabilities, err, name)
+	}
+}
+
+// The INF and ERR lines about a request name its session, its model or its path,
+// quoted, so none of them acts on a terminal.
+func TestMessagesQuoteWhatTheClientChose(t *testing.T) {
+	withToolSearch(t, true)
+	backend, _ := stepBackend(&bodyLog{}, answerWith(`{"content":"Hello"}`, `{"stopReason":"END_TURN"}`))
+	streamTestSetup(t, backend)
+	lg := logger.NewLogger(50)
+	mux := buildServerMux(lg)
+	for _, hostile := range []string{"\x1b[2J", "\x1b]0;x\a"} {
+		body, err := json.Marshal(map[string]any{
+			"model": "m" + hostile, "max_tokens": 10, "metadata": map[string]any{"user_id": "u_session_12345678" + hostile},
+			"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux.ServeHTTP(httptest.NewRecorder(), proxyRequest(http.MethodPost, "/v1/messages", bytes.NewReader(body)))
+		mux.ServeHTTP(httptest.NewRecorder(), proxyRequest(http.MethodGet, "/"+url.PathEscape(hostile), nil))
+	}
+	for _, want := range []string{`Parser (non-stream)`, `["5678\x1b[2J":`, `["78\x1b]0;x\a":`, `endpoint accessed: "/\x1b[2J"`} {
+		if !loggedLine(lg, logger.LogTypeInf, want) {
+			t.Errorf("no INF line has %s", want)
+		}
+	}
+	for _, e := range lg.GetEntries() {
+		if e.Type != logger.LogTypeReq && strings.ContainsAny(e.Preview+e.Body, "\x1b\a") {
+			t.Errorf("%s: %q", e.Type, e.Body)
+		}
 	}
 }

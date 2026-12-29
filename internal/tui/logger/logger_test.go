@@ -2,12 +2,14 @@ package logger
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 )
 
 func TestReplaceBase64WithPlaceholders(t *testing.T) {
@@ -420,6 +422,52 @@ func TestOldAndNewLinesParseTheSame(t *testing.T) {
 		after, ok2 := parsePlainLogLine(ts + lines[1])
 		if !ok1 || !ok2 || before != after || before.RequestID != "00000a" || before.SeqNum != 10 {
 			t.Errorf("%s\n%+v\n%s\n%+v", lines[0], before, lines[1], after)
+		}
+	}
+}
+
+// What a client writes in a request reaches the screen and the file escaped.
+func TestEntriesCannotActOnTheTerminal(t *testing.T) {
+	for _, hostile := range []string{"\x1b[2J", "\x1b]0;pwned\a", "\u009b2J", "\b\x7f"} {
+		body, err := json.Marshal(map[string]any{
+			"model": hostile, "messages": []any{map[string]any{"role": "user", "content": hostile + "hi"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := NewLogger(50)
+		if err := l.EnableFileLogging(t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+		r := l.LogRequest(hostile, "POST", "/v1/messages", "", string(body), hostile, "", 0, 0)
+		l.LogResponse(200, "/v1/messages", 0, hostile+"\n[2026-12-29 10:00:00.000] [REQ] [000099] x POST /v1/messages", hostile, "", r.RequestID, r.SeqNum)
+		l.LogError(hostile)
+		l.LogWarn(hostile)
+		l.LogInfo(hostile)
+		l.LogComparison(hostile, r.RequestID, hostile)
+		file := l.FilePath()
+		l.DisableFileLogging()
+
+		written, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// json.Marshal leaves these two as they are, and the body is not touched
+		clean := strings.ReplaceAll(string(written), string(body), "")
+		shown := []string{clean}
+		for _, e := range l.GetEntries() {
+			// Tests have no color, so the styles add no escape codes
+			shown = append(shown, e.Format(200), e.Preview)
+		}
+		for _, s := range shown {
+			if i := strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) && r != '\n' }); i >= 0 {
+				t.Errorf("%q reached %q", hostile, s)
+			}
+		}
+
+		back := NewLogger(50)
+		if n, err := back.LoadFromFile(file); err != nil || n != 6 {
+			t.Errorf("%q: %d entries read back, err %v; want 6", hostile, n, err)
 		}
 	}
 }

@@ -172,7 +172,7 @@ func (e LogEntry) Format(maxWidth int) string {
 	if (e.Type == LogTypeReq || e.Type == LogTypeRes || e.Type == LogTypeCmp) && (e.SessionID != "" || e.RequestID != "") {
 		idStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#888888"))
 		if e.SessionID != "" && e.RequestID != "" {
-			idPrefix = idStyle.Render(fmt.Sprintf("[%s:%s] ", e.SessionID, e.RequestID))
+			idPrefix = idStyle.Render(fmt.Sprintf("[%s:%s] ", logtext.Quote(e.SessionID, loggedNameLimit), e.RequestID))
 		} else if e.RequestID != "" {
 			idPrefix = idStyle.Render(fmt.Sprintf("[%s] ", e.RequestID))
 		}
@@ -180,13 +180,10 @@ func (e LogEntry) Format(maxWidth int) string {
 
 	// Build the details section based on type
 	var details string
+	e.Preview = logtext.Text(e.Preview)
 	switch e.Type {
 	case LogTypeReq:
-		model := e.Model
-		if len(model) > 20 {
-			model = model[:17] + "..."
-		}
-		details = fmt.Sprintf("%s%s %s %s", idPrefix, model, e.Method, e.Path)
+		details = fmt.Sprintf("%s%s %s %s", idPrefix, logtext.Quote(e.Model, 20), e.Method, logtext.Text(e.Path))
 	case LogTypeRes:
 		details = fmt.Sprintf("%s%d %s (%v)", idPrefix, e.Status, e.Path, e.Duration.Round(time.Millisecond))
 	case LogTypeCmp:
@@ -266,6 +263,9 @@ func (e LogEntry) FormatPlain() string {
 		if cfg.Logging.FileContentLen > 0 {
 			content = truncate(content, cfg.Logging.FileContentLen)
 		}
+		if e.Type == LogTypeRes {
+			content = responseForFile(content)
+		}
 		// Include original body size as @size:N metadata before the body
 		// This preserves the original size even when body is truncated
 		sizeMarker := ""
@@ -276,6 +276,16 @@ func (e LogEntry) FormatPlain() string {
 	}
 
 	return fmt.Sprintf("[%s] [%s] %s", timestamp, e.Type.String(), details)
+}
+
+// entryStart matches a line break followed by what starts an entry.
+var entryStart = regexp.MustCompile(`\n(\[\d{4}-)`)
+
+// responseForFile keeps a line of an answer from passing for another entry: the
+// client can ask the model for one. A request body needs none of this, because
+// it is valid JSON, with its control characters escaped.
+func responseForFile(content string) string {
+	return entryStart.ReplaceAllString(logtext.Text(content), "\n $1")
 }
 
 // truncate shortens a string to maxLen characters
@@ -688,6 +698,9 @@ func (l *Logger) DisableFileLogging() {
 
 // Log adds a new log entry
 func (l *Logger) Log(entry LogEntry) {
+	// The preview has text of the client and of the model, already decoded
+	entry.Preview = logtext.Text(entry.Preview)
+
 	l.mu.Lock()
 
 	// Store original body size BEFORE any truncation
@@ -791,7 +804,7 @@ func sanitizePreview(text string, maxLen int) string {
 	preview = strings.TrimSpace(preview)
 	// Truncate
 	if len(preview) > maxLen {
-		preview = preview[:maxLen-3] + "..."
+		preview = logtext.Cut(preview, maxLen-3) + "..."
 	}
 	return preview
 }
@@ -824,7 +837,7 @@ func generateRequestPreview(body string, maxLen int) string {
 						// Truncate but leave room for metadata
 						maxText := maxLen - PreviewMetadataReserve // Reserve space for tool/msg count
 						if len(content) > maxText {
-							content = content[:maxText-3] + "..."
+							content = logtext.Cut(content, maxText-3) + "..."
 						}
 						parts = append(parts, content)
 						break
@@ -853,7 +866,7 @@ func generateRequestPreview(body string, maxLen int) string {
 
 	preview := strings.Join(parts, " ")
 	if len(preview) > maxLen {
-		preview = preview[:maxLen-3] + "..."
+		preview = logtext.Cut(preview, maxLen-3) + "..."
 	}
 	return preview
 }
@@ -909,7 +922,7 @@ func generateRequestPreviewFast(body string, maxLen int) string {
 	if userText != "" {
 		maxText := maxLen - PreviewMetadataReserve
 		if len(userText) > maxText {
-			userText = userText[:maxText-3] + "..."
+			userText = logtext.Cut(userText, maxText-3) + "..."
 		}
 		parts = append(parts, userText)
 	}
@@ -931,7 +944,7 @@ func generateRequestPreviewFast(body string, maxLen int) string {
 
 	preview := strings.Join(parts, " ")
 	if len(preview) > maxLen {
-		preview = preview[:maxLen-3] + "..."
+		preview = logtext.Cut(preview, maxLen-3) + "..."
 	}
 	return preview
 }
@@ -990,7 +1003,7 @@ func extractSSETextPreview(content string, maxLen int) string {
 	preview = strings.TrimSpace(preview)
 
 	if len(preview) > maxLen {
-		preview = preview[:maxLen-3] + "..."
+		preview = logtext.Cut(preview, maxLen-3) + "..."
 	}
 	return preview
 }
@@ -1850,6 +1863,8 @@ func parsePlainLogLine(line string) (LogEntry, bool) {
 	if entry.BodySize == 0 && entry.Body != "" {
 		entry.BodySize = len(entry.Body)
 	}
+
+	entry.Preview = logtext.Text(entry.Preview) // older logs have it as it came
 
 	return entry, true
 }

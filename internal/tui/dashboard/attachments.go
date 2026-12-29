@@ -14,6 +14,7 @@ import (
 
 	"github.com/sgeraldes/claude2kiro/internal/attachments"
 	"github.com/sgeraldes/claude2kiro/internal/config"
+	"github.com/sgeraldes/claude2kiro/internal/logtext"
 )
 
 // AttachmentBrowserModel displays all attachments stored in the attachment store
@@ -296,7 +297,7 @@ func (m AttachmentBrowserModel) renderListItem(meta *attachments.AttachmentMeta,
 	line := fmt.Sprintf("%s %s  %s  %s  %s",
 		icon,
 		shortHash,
-		padRight(meta.MediaType, 20),
+		padRight(logtext.Text(meta.MediaType), 20),
 		padLeft(sizeStr, 10),
 		reuseStr)
 
@@ -327,9 +328,9 @@ func (m AttachmentBrowserModel) renderDetail() string {
 
 	var lines []string
 	lines = append(lines, labelStyle.Render("Hash: ")+valueStyle.Render(meta.Hash))
-	lines = append(lines, labelStyle.Render("Type: ")+valueStyle.Render(meta.MediaType))
+	lines = append(lines, labelStyle.Render("Type: ")+valueStyle.Render(logtext.Text(meta.MediaType)))
 	lines = append(lines, labelStyle.Render("Size: ")+valueStyle.Render(fmt.Sprintf("%s (%d bytes)", config.FormatBytes(meta.Size), meta.Size)))
-	lines = append(lines, labelStyle.Render("Extension: ")+valueStyle.Render(meta.Extension))
+	lines = append(lines, labelStyle.Render("Extension: ")+valueStyle.Render(logtext.Text(meta.Extension)))
 	lines = append(lines, labelStyle.Render("First seen: ")+valueStyle.Render(meta.FirstSeen.Format("2006-01-02 15:04:05")))
 	lines = append(lines, labelStyle.Render("Last seen: ")+valueStyle.Render(meta.LastSeen.Format("2006-01-02 15:04:05")))
 

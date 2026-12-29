@@ -1,6 +1,7 @@
 package logtext
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -35,5 +36,31 @@ func TestFieldRoundTrip(t *testing.T) {
 		if value, rest, ok := ReadField(s); ok || value != "" || rest != s {
 			t.Errorf("ReadField(%s) = %q, %q, %v; want it untouched", s, value, rest, ok)
 		}
+	}
+}
+
+func TestText(t *testing.T) {
+	for _, tc := range []struct{ value, want string }{
+		{"", ""},
+		{"día 👨‍👩‍👧 \\r \"x\" | y\n\tz", "día 👨‍👩‍👧 \\r \"x\" | y\n\tz"},
+		{"\x1b[2Ja", `\u001b[2Ja`},
+		{"\x1b]0;title\a", `\u001b]0;title\u0007`},
+		{"\u009b2J\x7f\b", `\u009b2J\u007f\u0008`},
+		{"a\r\nb\rc", "a\nb" + `\u000dc`},
+		{"a\u202eb", `a\u202eb`},
+		{"a\xffb", "a\ufffdb"},
+	} {
+		got := Text(tc.value)
+		if got != tc.want {
+			t.Errorf("Text(%q) = %q, want %q", tc.value, got, tc.want)
+		}
+		if again := Text(got); again != got {
+			t.Errorf("Text(%q) = %q the second time", got, again)
+		}
+	}
+	got := Decoded(map[string]any{"a\x1b": []any{"\a", 1.0, nil, map[string]any{"b": "\x1b"}}})
+	want := map[string]any{`a\u001b`: []any{`\u0007`, 1.0, nil, map[string]any{"b": `\u001b`}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Decoded = %q, want %q", got, want)
 	}
 }

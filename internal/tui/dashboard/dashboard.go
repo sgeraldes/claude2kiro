@@ -17,6 +17,7 @@ import (
 	"github.com/sgeraldes/claude2kiro/cmd"
 	"github.com/sgeraldes/claude2kiro/internal/attachments"
 	"github.com/sgeraldes/claude2kiro/internal/config"
+	"github.com/sgeraldes/claude2kiro/internal/logtext"
 	"github.com/sgeraldes/claude2kiro/internal/tui/logger"
 	"github.com/sgeraldes/claude2kiro/internal/tui/menu"
 	"github.com/sgeraldes/claude2kiro/internal/tui/messages"
@@ -419,7 +420,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 				m.logViewer.AddEntry(logger.LogEntry{
 					Timestamp: time.Now(),
 					Type:      logger.LogTypeErr,
-					Preview:   fmt.Sprintf("Session %s has no UUID available (session may be too old)", meta.SessionID),
+					Preview:   fmt.Sprintf("Session %s has no UUID available (session may be too old)", logtext.Quote(meta.SessionID, shownNameLimit)),
 				})
 				return m, nil
 			}
@@ -435,7 +436,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 				m.logViewer.AddEntry(logger.LogEntry{
 					Timestamp: time.Now(),
 					Type:      logger.LogTypeInf,
-					Preview:   fmt.Sprintf("Opened Claude Code (session %s in %s)", meta.SessionID, meta.WorkingDir),
+					Preview:   fmt.Sprintf("Opened Claude Code (session %s in %s)", logtext.Quote(meta.SessionID, shownNameLimit), logtext.Text(meta.WorkingDir)),
 				})
 			}
 			return m, nil
@@ -1010,7 +1011,7 @@ func (m Model) renderSessionStatsPanel(availableWidth int) string {
 	lines = append(lines, headerStyle.Render("Session Info"))
 
 	// Session ID (truncate to fit)
-	sessionID := meta.SessionID
+	sessionID := logtext.Quote(meta.SessionID, shownNameLimit)
 	maxIDLen := contentWidth - 4 // "ID: " is 4 chars
 	if len(sessionID) > maxIDLen && maxIDLen > 10 {
 		sessionID = sessionID[:maxIDLen-2] + ".."
@@ -1019,7 +1020,7 @@ func (m Model) renderSessionStatsPanel(availableWidth int) string {
 
 	// Working folder (show folder name if available, otherwise path)
 	if meta.FolderName != "" {
-		folder := meta.FolderName
+		folder := logtext.Text(meta.FolderName)
 		maxFolderLen := contentWidth - 8 // "Folder: " is 8 chars
 		if len(folder) > maxFolderLen && maxFolderLen > 10 {
 			folder = folder[:maxFolderLen-2] + ".."
@@ -1027,7 +1028,7 @@ func (m Model) renderSessionStatsPanel(availableWidth int) string {
 		lines = append(lines, labelStyle.Render("Folder: ")+valueStyle.Render(folder))
 	} else if meta.WorkingDir != "" {
 		// Truncate path if too long
-		path := meta.WorkingDir
+		path := logtext.Text(meta.WorkingDir)
 		maxLen := contentWidth - 6 // "Path: " is 6 chars
 		if len(path) > maxLen && maxLen > 10 {
 			path = "..." + path[len(path)-maxLen+3:]
@@ -1040,7 +1041,7 @@ func (m Model) renderSessionStatsPanel(availableWidth int) string {
 	// Title (truncate with ellipsis if too long)
 	titleLabel := "Title: "
 	if meta.Title != "" {
-		titleText := meta.Title
+		titleText := logtext.Text(meta.Title)
 		maxTitleLen := contentWidth - len(titleLabel)
 		if len(titleText) > maxTitleLen && maxTitleLen > 10 {
 			titleText = titleText[:maxTitleLen-3] + "..."

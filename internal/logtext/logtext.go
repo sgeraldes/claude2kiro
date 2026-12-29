@@ -4,8 +4,10 @@
 package logtext
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -37,6 +39,50 @@ func Quote(value string, limit int) string {
 // body, so a "|" is written as its Go escape.
 func Field(value string, limit int) string {
 	return strings.ReplaceAll(Quote(value, limit), "|", `\x7c`)
+}
+
+// Text escapes, in a text that is shown without quotes, what a terminal would
+// act on: control characters other than a line break and a tab, and the ones that
+// change the writing direction. The escapes are those of JSON, so a JSON text
+// stays valid. Applying it twice changes nothing.
+func Text(s string) string {
+	if strings.IndexFunc(s, acts) < 0 && utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range strings.ReplaceAll(s, "\r\n", "\n") {
+		if acts(r) {
+			fmt.Fprintf(&b, `\u%04x`, r)
+		} else {
+			b.WriteRune(r) // U+FFFD for a byte that is not UTF-8
+		}
+	}
+	return b.String()
+}
+
+func acts(r rune) bool {
+	return unicode.IsControl(r) && r != '\n' && r != '\t' || unicode.Is(unicode.Bidi_Control, r)
+}
+
+// Decoded applies Text to every string of a decoded JSON value, keys included.
+func Decoded(v any) any {
+	switch v := v.(type) {
+	case string:
+		return Text(v)
+	case []any:
+		for i := range v {
+			v[i] = Decoded(v[i])
+		}
+	case map[string]any:
+		for key, value := range v {
+			clean := Text(key)
+			if clean != key {
+				delete(v, key)
+			}
+			v[clean] = Decoded(value)
+		}
+	}
+	return v
 }
 
 // ReadField reads the value Field wrote at the start of s, and what follows it.
