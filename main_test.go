@@ -284,6 +284,9 @@ func TestIsInvalidBearerToken(t *testing.T) {
 		`{"message":"The bearer token included in the request is invalid.","reason":null}`,
 		`{"message":"Token expired"}`,
 		`{"error":"invalid_token"}`,
+		`{"message":"Invalid token"}`,
+		`{"message":"The security token included in the request is invalid."}`,
+		`{"message":"The security token included in the request is expired"}`,
 	}
 	for _, b := range invalid {
 		if !isInvalidBearerToken([]byte(b)) {

@@ -5183,7 +5183,7 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 			// The generic path below would label it overloaded_error (which the
 			// Anthropic SDK auto-retries) and hide the real cause.
 			sendClientError(w, rejection)
-		} else if resp.StatusCode == 403 { // a rejected bearer token
+		} else if resp.StatusCode == 403 && isInvalidBearerToken(body) {
 			switch {
 			case lastRecoverErr != nil && strings.Contains(lastRecoverErr.Error(), "every configured identity is unavailable"):
 				sendNonRetryableErrorEvent(w, fmt.Sprintf("the backend rejected the bearer token and no identity is left: %v", lastRecoverErr))
@@ -5193,7 +5193,7 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 				sendErrorEvent(w, flusher, "error", fmt.Errorf("the backend rejected the bearer token after %d requests (refreshes and identity switches included). Please re-login", sent))
 			}
 		} else {
-			sendErrorEvent(w, flusher, "error", fmt.Errorf("CodeWhisperer Error: %s", string(body)))
+			sendErrorEvent(w, flusher, "error", fmt.Errorf("CodeWhisperer Error: %s", clientDetail(body)))
 		}
 		return ""
 	}
@@ -5395,7 +5395,7 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 				sendClientError(w, rejection)
 				return ""
 			}
-			sendErrorEvent(w, flusher, "error", fmt.Errorf("CodeWhisperer Error on the request that recovers an interrupted response: %v", err))
+			sendErrorEvent(w, flusher, "error", errors.New(recoveryFailureMessage(err)))
 			return ""
 		}
 		resp = next
@@ -8019,7 +8019,7 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 			return writeNonStreamError(w, lg, rejection.status, rejection.errType, rejection.message)
 		}
 		return writeNonStreamError(w, lg, resp.StatusCode, "api_error",
-			fmt.Sprintf("CodeWhisperer error (status %d): %s", resp.StatusCode, strings.TrimSpace(string(cwRespBody))))
+			fmt.Sprintf("CodeWhisperer error (status %d): %s", resp.StatusCode, clientDetail(cwRespBody)))
 	}
 
 	// Debug: save CW request/response only when KIRO_DEBUG is set
@@ -8138,8 +8138,7 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 			if terminal {
 				return writeNonStreamError(w, lg, rejection.status, rejection.errType, rejection.message)
 			}
-			return writeNonStreamError(w, lg, http.StatusBadGateway, "api_error",
-				fmt.Sprintf("CodeWhisperer Error on the request that recovers an interrupted response: %v", serr))
+			return writeNonStreamError(w, lg, http.StatusBadGateway, "api_error", recoveryFailureMessage(serr))
 		}
 		body := newLastReadReader(next.Body, time.Now())
 		cwRespBody, readErr = io.ReadAll(body)
@@ -8441,6 +8440,8 @@ func sendSSEEvent(w http.ResponseWriter, flusher http.Flusher, eventType string,
 func isInvalidBearerToken(body []byte) bool {
 	s := strings.ToLower(string(body))
 	return strings.Contains(s, "bearer token") ||
+		strings.Contains(s, "security token") ||
+		strings.Contains(s, "invalid token") ||
 		strings.Contains(s, "token is invalid") ||
 		strings.Contains(s, "token expired") ||
 		strings.Contains(s, "invalid_token")

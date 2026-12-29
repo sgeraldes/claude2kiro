@@ -44,7 +44,7 @@ func TestMessagesAnswersCarryCORS(t *testing.T) {
 	}
 }
 
-// Neither do the answers given before Kiro is asked lack the header.
+// The answers given before Kiro is asked carry the header too.
 func TestMessagesEarlyAnswersCarryCORS(t *testing.T) {
 	const valid = `{"model":"m","messages":[{"role":"user","content":"hi"}]}`
 	for _, tc := range []struct {

@@ -639,8 +639,20 @@ type kiroRejection struct {
 	body   []byte
 }
 
+// Error holds the whole answer, for the log.
 func (r *kiroRejection) Error() string {
 	return fmt.Sprintf("status %d: %s", r.status, strings.TrimSpace(string(r.body)))
+}
+
+// recoveryFailureMessage tells the client that a recovery request failed for a
+// reason a resend may fix.
+func recoveryFailureMessage(err error) string {
+	cause := err.Error()
+	var rejection *kiroRejection
+	if errors.As(err, &rejection) {
+		cause = fmt.Sprintf("status %d: %s", rejection.status, clientDetail(rejection.body))
+	}
+	return "CodeWhisperer Error on the request that recovers an interrupted response: " + cause
 }
 
 // sendRecoveryRequest sends the recovery request cw, whose marshalled form is

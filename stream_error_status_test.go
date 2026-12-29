@@ -99,7 +99,7 @@ func TestStreamFirstErrorIsAnHTTP400(t *testing.T) {
 		{"context exceeded", rejectAsTooLong, "prompt is too long: "},
 		{"unknown model", rejectWith(400, `{"message":"Invalid model.","reason":"INVALID_MODEL_ID"}`), "isn't available"},
 		{"invalid body", rejectWith(400, `{"message":"Invalid tool use format.","reason":"REQUEST_BODY_INVALID"}`), "Invalid tool use format"},
-		{"access denied", rejectWith(403, `{"message":"User is not authorized to access this model"}`), "not authorized"},
+		{"access denied", rejectWith(403, accessDeniedBody), "not authorized"},
 		{"reasoning signature", rejectWith(400, signatureInvalidBody), "reasoning signature"},
 		{"no credits left", rejectWith(402, `{"message":"limit","reason":"MONTHLY_REQUEST_COUNT"}`), "MONTHLY_REQUEST_COUNT"},
 	} {
@@ -179,17 +179,30 @@ func TestStreamErrorAfterAPingIsAnEvent(t *testing.T) {
 
 // A retryable error keeps going out as an event, first or not.
 func TestStreamRetryableErrorIsStillAnEvent(t *testing.T) {
-	backend, _ := stepBackend(&bodyLog{}, rejectWith(500, `{"message":"boom"}`))
-	streamTestSetup(t, backend)
-	lg := logger.NewLogger(50)
+	for name, reject := range map[string]step{
+		"500":                    rejectWith(500, `{"message":"boom"}`),
+		"empty 403":              rejectWith(403, ``),
+		"HTML 403":               rejectWith(403, htmlForbidden),
+		"expired security token": rejectWith(403, `{"message":"The security token included in the request is expired"}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			backend, _ := stepBackend(&bodyLog{}, reject)
+			streamTestSetup(t, backend)
+			lg := logger.NewLogger(50)
 
-	resp, body := postMessages(t, lg, streamRequestBody)
-	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" {
-		t.Errorf("answer = %d %q, want a 200 event stream", resp.StatusCode, resp.Header.Get("Content-Type"))
-	}
-	assertStreamFailed(t, body)
-	if got := loggedStatus(t, lg); got != http.StatusOK {
-		t.Errorf("logged status = %d, want 200", got)
+			resp, body := postMessages(t, lg, streamRequestBody)
+			if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" {
+				t.Errorf("answer = %d %q, want a 200 event stream", resp.StatusCode, resp.Header.Get("Content-Type"))
+			}
+			assertStreamFailed(t, body)
+			if got := loggedStatus(t, lg); got != http.StatusOK {
+				t.Errorf("logged status = %d, want 200", got)
+			}
+			// Only a rejected token is explained as one.
+			if explained := strings.Contains(body, "bearer token"); explained != (name == "expired security token") {
+				t.Errorf("the error blames the token = %v; body:\n%s", explained, body)
+			}
+		})
 	}
 }
 

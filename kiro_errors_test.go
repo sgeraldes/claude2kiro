@@ -13,6 +13,67 @@ import (
 	"github.com/sgeraldes/claude2kiro/internal/tui/logger"
 )
 
+const (
+	accessDeniedBody = `{"message":"User is not authorized to access this model","__type":"AccessDeniedException"}`
+	htmlForbidden    = `<html><body><h1>403 Forbidden</h1>Blocked by proxy.corp.example</body></html>`
+)
+
+func TestClientDetail(t *testing.T) {
+	const marker = "… (cut; the proxy's log has it all)"
+	short := `{"message":"` + strings.Repeat("x", 400) + `"}`
+	exact := `{"m":"` + strings.Repeat("x", 500-8) + `"}`
+	for _, tc := range []struct{ name, body, want string }{
+		{"short", " " + short + "\n", short},
+		{"exactly the limit", exact, exact},
+		{"over the limit", `{"m":"` + strings.Repeat("x", 600) + `"}`, `{"m":"` + strings.Repeat("x", 494) + marker},
+		// 6 bytes and then three-byte runes: the limit falls inside one.
+		{"cut on a rune boundary", `{"m":"` + strings.Repeat("€", 300) + `"}`, `{"m":"` + strings.Repeat("€", 164) + marker},
+		{"HTML", htmlForbidden, "Kiro's answer was not JSON (the proxy's log has it)"},
+		{"empty", " \n", "Kiro gave no detail"},
+	} {
+		if got := clientDetail([]byte(tc.body)); got != tc.want {
+			t.Errorf("%s: clientDetail = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// What the client is not given of Kiro's answer is in the log, on every path:
+// a first request or a recovery one, a terminal error or a transient one.
+func TestKirosAnswerIsCutForTheClientAndWholeInTheLog(t *testing.T) {
+	long := strings.Repeat("y", 2000) + "END"
+	for name, tc := range map[string]struct {
+		reject step
+		secret string
+	}{
+		"HTML 403":             {rejectWith(403, htmlForbidden), "proxy.corp.example"},
+		"HTML 402":             {rejectWith(402, htmlForbidden), "proxy.corp.example"},
+		"long access denial":   {rejectWith(403, `{"__type":"AccessDeniedException","message":"`+long+`"}`), "yEND"},
+		"long 402 reason":      {rejectWith(402, `{"reason":"`+long+`"}`), "yEND"},
+		"long transient 501":   {rejectWith(501, `{"message":"`+long+`"}`), "yEND"},
+		"long invalid body":    {rejectWith(400, `{"reason":"REQUEST_BODY_INVALID","message":"`+long+`"}`), "yEND"},
+		"plain text transient": {rejectWith(501, "internal host proxy.corp.example"), "proxy.corp.example"},
+	} {
+		for path, run := range handlerRuns {
+			for request, steps := range map[string][]step{"first": {tc.reject}, "recovery": {cutAfter(frameToolStart), tc.reject}} {
+				t.Run(name+", "+path+", "+request, func(t *testing.T) {
+					withRecoveredStore(t)
+					backend, _ := stepBackend(&bodyLog{}, steps...)
+					streamTestSetup(t, backend)
+					withRecovery(t, true)
+					lg := logger.NewLogger(50)
+					out := run(t, testRequest(), lg)
+					if !strings.Contains(out, `"error"`) || strings.Contains(out, tc.secret) {
+						t.Errorf("want an error without %q, got:\n%s", tc.secret, out)
+					}
+					if !loggedLine(lg, logger.LogTypeErr, tc.secret) {
+						t.Errorf("the log lacks %q; entries: %+v", tc.secret, lg.GetEntries())
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestClassifyKiroError(t *testing.T) {
 	req := rejectedRequest{model: "claude-x", kiroModel: "kiro-x", bytes: 1000, inputLimit: 200, quotaErr: errors.New("no identity left")}
 	for _, tc := range []struct {
@@ -26,10 +87,22 @@ func TestClassifyKiroError(t *testing.T) {
 		{"invalid body", 400, `{"message":"Bad tool.","reason":"REQUEST_BODY_INVALID"}`, true, "Kiro rejected the request body as invalid: {"},
 		{"reasoning signature", 400, signatureInvalidBody, true, "Kiro rejected a reasoning signature: {"},
 		{"unknown model", 400, `{"reason":"INVALID_MODEL_ID"}`, true, `The model "claude-x" isn't available on your Kiro account (resolved to "kiro-x")`},
-		{"access denied", 403, `{"message":"User is not authorized"}`, true, `Kiro rejected model "claude-x" (resolved to "kiro-x"): {`},
+		{"access denied", 403, accessDeniedBody, true, `Kiro rejected model "claude-x" (resolved to "kiro-x"): {`},
+		{"access denied, qualified type", 403, `{"__type":"com.amazon.coral.service#AccessDeniedException"}`, true, `Kiro rejected model "claude-x"`},
+		{"access denied, as a reason", 403, `{"reason":"AccessDeniedException"}`, true, `Kiro rejected model "claude-x"`},
 		{"no credits left", 402, `{"reason":"MONTHLY_REQUEST_COUNT"}`, true, "Kiro credits exhausted (MONTHLY_REQUEST_COUNT): no identity left."},
+		{"402 without a reason", 402, `{"message":"pay"}`, true, `Kiro credits exhausted ({"message":"pay"}): no identity left.`},
+		{"empty 402", 402, ``, true, "Kiro credits exhausted (Kiro gave no detail): no identity left."},
+		{"a signature rejection that is also an invalid request", 400, `{"__type":"com.amazon.coral.service#InvalidRequestException","reason":"THINKING_SIGNATURE_INVALID"}`, true, "Kiro rejected a reasoning signature: {"},
+		{"reasoning signature, not JSON", 400, `ValidationException: THINKING_SIGNATURE_INVALID`, true, "Kiro rejected a reasoning signature: Kiro's answer was not JSON"},
 
 		{"rejected bearer", 403, `{"message":"The bearer token included in the request is invalid."}`, false, ""},
+		{"rejected bearer, typed as access denied", 403, `{"message":"The bearer token included in the request is invalid.","__type":"AccessDeniedException"}`, false, ""},
+		{"expired security token", 403, `{"message":"The security token included in the request is expired","__type":"AccessDeniedException"}`, false, ""},
+		{"empty 403", 403, ``, false, ""},
+		{"HTML 403", 403, htmlForbidden, false, ""},
+		{"403 that does not name its cause", 403, `{"message":"Forbidden"}`, false, ""},
+		{"403 that only echoes the name", 403, `{"message":"the tool said AccessDeniedException"}`, false, ""},
 		{"unknown 400", 400, `{"message":"Something else."}`, false, ""},
 		{"throttled", 429, `{"message":"slow down"}`, false, ""},
 		{"overloaded", 500, `{"message":"unexpectedly high load, please try again"}`, false, ""},
@@ -91,7 +164,7 @@ func TestTerminalErrorsAreTheSameWithAndWithoutStreaming(t *testing.T) {
 		{"context exceeded", rejectAsTooLong, false, "prompt is too long: "},
 		{"unknown model", rejectWith(400, `{"message":"Invalid model.","reason":"INVALID_MODEL_ID"}`), false, "isn't available"},
 		{"invalid body", rejectWith(400, `{"message":"Invalid tool use format.","reason":"REQUEST_BODY_INVALID"}`), false, "Invalid tool use format"},
-		{"access denied", rejectWith(403, `{"message":"User is not authorized to access this model"}`), false, "not authorized"},
+		{"access denied", rejectWith(403, accessDeniedBody), false, "not authorized"},
 		{"reasoning signature", rejectWith(400, signatureInvalidBody), false, "reasoning signature"},
 		{"reasoning signature after the resend", rejectWith(400, signatureInvalidBody), true, "reasoning signature"},
 		{"no credits left", rejectWith(402, `{"message":"limit","reason":"MONTHLY_REQUEST_COUNT"}`), false, "MONTHLY_REQUEST_COUNT"},
@@ -204,6 +277,8 @@ func TestRecoveryRequestOtherFailuresStayRetryable(t *testing.T) {
 		{"throttled", rejectWith(429, `{"message":"slow down"}`), false},
 		{"overloaded", rejectWith(500, `{"message":"unexpectedly high load, please try again"}`), false},
 		{"unknown 400", rejectWith(400, `{"message":"Something else."}`), false},
+		{"empty 403", rejectWith(403, ``), false},
+		{"HTML 403", rejectWith(403, htmlForbidden), false},
 		{"rejected bearer", rejectWith(403, `{"message":"The bearer token included in the request is invalid."}`), false},
 		{"no credits, with a fallback", rejectWith(402, quotaBody), true},
 	} {
@@ -256,6 +331,9 @@ func TestNonStreamOtherErrorsKeepKirosStatus(t *testing.T) {
 		{429, `{"message":"slow down"}`},
 		{500, `{"message":"unexpectedly high load, please try again"}`},
 		{400, `{"message":"Something else."}`},
+		{403, ``},
+		{403, htmlForbidden},
+		{403, `{"message":"The security token included in the request is expired"}`},
 	} {
 		backend, _ := stepBackend(&bodyLog{}, rejectWith(tc.status, tc.body))
 		streamTestSetup(t, backend)
