@@ -15,9 +15,9 @@ binario de Claude Code 2.1.358 que Desktop 19 trae en
 | Contexto excedido, texto | Claude Code compara el mensaje con `^prompt is too long: \d+ tokens > \d+ maximum$` y con `prompt is too long\W{0,3}\d+ tokens? > \d+`, y lee los dos números para saber cuánto recortar | Manda `prompt is too long: this conversation exceeds Kiro's input-size limit. Run /clear…` | No cumple. Defecto de la sección D de `gateway-conformidad.md`: el mensaje empieza bien y no trae los números |
 | Contexto excedido, estado HTTP | La documentación pide el estado y el cuerpo del proveedor. Anthropic responde 400 antes de abrir el stream | En streaming responde 200 y manda el error como evento SSE | No cumple en streaming. Sin streaming ya responde 400 |
 | Otros errores que no se reintentan | Igual: estado de error, no un 200 con el error adentro | Igual que arriba | No cumple en streaming |
-| Cabecera `anthropic-beta: context-1m-2025-08-07` | Aceptarla | El proxy no lee cabeceras del pedido, así que no la rechaza. El límite sale del catálogo de Kiro | Cumple. Falta un test que lo fije |
+| Cabecera `anthropic-beta: context-1m-2025-08-07` | Aceptarla | El proxy no lee cabeceras del pedido, así que no la rechaza. El límite sale del catálogo de Kiro | Cumple. Lo fija `gateway_beta_test.go` |
 | Thinking preservado | Mandar `system`, `tools` y `messages` sin cambios al proveedor, o recuperarse del rechazo | Kiro no habla la API de Anthropic: el proxy traduce y guarda el razonamiento en `reasoning_history.go`. Ante `THINKING_SIGNATURE_INVALID` reenvía una vez sin razonamiento | Cumple por camino propio. Sin cambios |
-| Modo Auto | Pasar la cabecera `dangerous-tool-use-2026-09-03`, el campo `safeguards` del pedido y `safeguard_results` de la respuesta | Ignora la cabecera y el campo. La respuesta sale sin `safeguard_results` | Claude Code lo detecta y clasifica localmente por el resto de la sesión. Falta un test que fije que el pedido no se rechaza |
+| Modo Auto | Pasar la cabecera `dangerous-tool-use-2026-09-03`, el campo `safeguards` del pedido y `safeguard_results` de la respuesta | Ignora la cabecera y el campo. La respuesta sale sin `safeguard_results` | Claude Code lo detecta y clasifica localmente por el resto de la sesión. `gateway_beta_test.go` fija que el pedido no se rechaza |
 
 Sobre el modo Auto: la revisión la corre el proveedor y Kiro no la corre. Según la documentación, la
 comprobación local de Claude Code deja de estar disponible el 16-feb-2027; desde ese día las acciones
@@ -64,7 +64,16 @@ error terminal que llega antes del primer byte puede salir con su estado real.
   `{"type":"error","error":{"type":"invalid_request_error","message":…}}`. Si el stream ya empezó,
   manda el evento SSE como hoy.
 - El estado que el servidor registra para el pedido tiene que ser el que salió. Hay que revisar cómo
-  lo registra el despachador de `/v1/messages` y corregirlo si asume 200.
+  lo registra el despachador de `/v1/messages` y corregirlo si asume 200. Si la primera escritura o su
+  flush falla, el cliente no recibió ningún estado y el pedido se registra como 499.
+- Sin streaming, los mismos rechazos de Kiro salen con el mismo error. `classifyKiroError`
+  (`kiro_errors.go`) recibe el estado y el cuerpo de Kiro y devuelve el estado, el tipo y el mensaje
+  para el cliente, y lo usan los dos caminos. Contexto excedido, modelo inexistente, cuerpo inválido,
+  403 de acceso, firma de razonamiento rechazada y créditos agotados salen con 400 e
+  `invalid_request_error`.
+- Los errores transitorios y el token rechazado siguen como estaban en cada camino: evento SSE en
+  streaming, estado de Kiro con `api_error` sin streaming. La interrupción sin recuperación ya salía
+  con 400 en los dos.
 
 Fuera de alcance, con su motivo: `sendErrorEvent` (`overloaded_error`) sigue como evento SSE. Pasarlo
 a 529 cambia la política de reintentos del SDK y del propio Claude Code, y eso se mide aparte con
@@ -90,6 +99,9 @@ Contra el backend simulado que ya usan los tests, sin llamar a Kiro.
   pedido de recuperación, con el stream ya empezado, sigue saliendo como evento SSE. Un test con el
   ping corriendo comprueba que no hay escritura después del error. Los demás errores que no se
   reintentan (modelo inexistente, cuerpo inválido, 403 de acceso) salen con 400 cuando son lo primero.
+  Cada rechazo de Kiro que no se reintenta pasa por los dos caminos y se comparan estado, tipo y
+  mensaje (`kiro_errors_test.go`). Con una conexión rota, el estado registrado es 499
+  (`stream_broken_connection_test.go`).
 - C: el test descrito en la sección C.
 - `go test ./... -count=1`, `go vet ./...` y `gofmt -l .` limpios.
 

@@ -407,9 +407,11 @@ The error is a `400`, except on a stream that has already started (next section)
 
 ### Errors on a streaming request
 
-An error the client must not resend (`invalid_request_error`: context exceeded, unknown model, invalid body, access denied, no credits left on any identity) goes out as a plain HTTP `400` with `Content-Type: application/json` and the Anthropic envelope when the proxy has sent nothing yet. Once the stream has started, the `200` is already out and the same envelope goes as an SSE `error` event. A keepalive `ping` also starts the stream, so a rejection that takes longer than `network.stream_keepalive_interval` to arrive is an event.
+An error the client must not resend (`invalid_request_error`: context exceeded, unknown model, invalid body, access denied, a rejected reasoning signature that the one resend without reasoning did not fix, no credits left on any identity, a rejected bearer token with no identity left, an interrupted response that recovery cannot complete) goes out as a plain HTTP `400` with `Content-Type: application/json` and the Anthropic envelope when the proxy has sent nothing yet. Once the stream has started, the `200` is already out and the same envelope goes as an SSE `error` event. A keepalive `ping` also starts the stream, so a rejection that takes longer than `network.stream_keepalive_interval` to arrive is an event.
 
 A retryable error (`overloaded_error`) is always an SSE event on a `200`, first or not.
+
+Without streaming, Kiro's rejections that a resend cannot fix (context exceeded, unknown model, invalid body, access denied, reasoning signature, no credits left) get the same `400`, type and message: both paths take them from `classifyKiroError` (`kiro_errors.go`), so Kiro's own `402` or `403` does not reach the client in those cases. Kiro's other errors, a rejected bearer token included, keep Kiro's status with the type `api_error`.
 
 The log and the dashboard record the status that was sent. A client that leaves before the first byte is recorded as `499`, as without streaming.
 

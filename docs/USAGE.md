@@ -352,11 +352,12 @@ and `M` the model's limit in the catalog. If the error reaches you, run
 `/compact` or `/clear` and retry; removing unused MCP servers also makes every
 request smaller. The proxy's log repeats this advice on the error line.
 
-On a streaming request, an error that a retry cannot fix (context exceeded,
-unknown model, invalid request, access denied, no credits left) is an HTTP `400`
-and shows as `400` in the dashboard. If the stream had already started, a
-keepalive ping included, the error arrives inside it and the dashboard shows
-`200`.
+An error that a retry cannot fix (context exceeded, unknown model, invalid
+request, access denied, rejected reasoning signature, no credits left, an
+interrupted response that could not be recovered) is an HTTP `400` and shows as
+`400` in the dashboard, with and without streaming. If a stream had already
+started, a keepalive ping included, the error arrives inside it and the
+dashboard shows `200`.
 
 The live web dashboard (`claude2kiro credits --web`) charts credit history,
 burn rate, and projected runout from samples recorded every 15 minutes while
