@@ -73,7 +73,7 @@ func fetchModelIDsForDoctor(cfg *config.Config, accessToken, profileArn string) 
 // network calls are GET /health on the local proxy and, unless Offline,
 // ListAvailableModels, which costs no credits.
 func collectDoctorReport(opts doctorOptions) diagnostics.Report {
-	report := diagnostics.Report{GeneratedAt: opts.Now, Version: menu.Version, Profile: profile.Label()}
+	report := diagnostics.Report{GeneratedAt: opts.Now, Version: menu.Version, Capabilities: capabilities, Profile: profile.Label()}
 	add := func(c diagnostics.Check) { report.Checks = append(report.Checks, c) }
 
 	// Config: read it fresh so a parse error is reported, not hidden behind

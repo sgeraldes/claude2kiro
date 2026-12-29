@@ -377,7 +377,7 @@ func TestRequestHeadersRoundTrip(t *testing.T) {
 	if err := lg.EnableFileLogging(dir); err != nil {
 		t.Fatal(err)
 	}
-	const headers = `beta="a-1,b-2" origin="app://localhost" ua="Claude: [x] (y)"`
+	const headers = `beta="a-1,b-2" origin="app://localhost" host="[::1]:8080" ua="Claude: [x] (y)"`
 	hist := `{"messages":["` + strings.Repeat("history ", 200)
 	want := []LogEntry{
 		{SessionID: "sess0001", Headers: headers, Body: hist + `"]}`},

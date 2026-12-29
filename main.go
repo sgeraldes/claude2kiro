@@ -4304,7 +4304,7 @@ func buildServerMux(lg *logger.Logger) http.Handler {
 
 		// Log the request and get request ID/seqNum for correlation
 		// Status 0 = OK (request parsed successfully)
-		reqResult := lg.LogRequest(anthropicReq.Model, r.Method, r.URL.Path, loggedHeaders(r.Header), string(body), sessionID, fullUUID, 0, parseDuration)
+		reqResult := lg.LogRequest(anthropicReq.Model, r.Method, r.URL.Path, loggedHeaders(r), string(body), sessionID, fullUUID, 0, parseDuration)
 
 		// Basic validation
 		if anthropicReq.Model == "" {
@@ -4569,6 +4569,7 @@ func buildServerMux(lg *logger.Logger) http.Handler {
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(profileHeader, profile.Label())
 		w.Header().Set(identityHeader, profile.ActiveLabel())
+		w.Header().Set(capabilitiesHeader, strings.Join(capabilities, ", "))
 		w.WriteHeader(http.StatusOK)
 		io.Copy(w, strings.NewReader("OK"))
 	})

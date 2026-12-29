@@ -37,10 +37,11 @@ type Check struct {
 
 // Report is the whole doctor output.
 type Report struct {
-	GeneratedAt time.Time `json:"generated_at"`
-	Version     string    `json:"version"`
-	Profile     string    `json:"profile"`
-	Checks      []Check   `json:"checks"`
+	GeneratedAt  time.Time `json:"generated_at"`
+	Version      string    `json:"version"`
+	Capabilities []string  `json:"capabilities"` // of this build; JSON only
+	Profile      string    `json:"profile"`
+	Checks       []Check   `json:"checks"`
 }
 
 // Worst returns the most severe outcome in the report.
