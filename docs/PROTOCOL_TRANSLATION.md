@@ -423,7 +423,9 @@ The log and the dashboard record the status that was sent. A client that leaves 
 
 ### Requests from a browser
 
-Any page open in the user's browser can reach a local port, so the proxy checks the `Origin` header of every request, on every route, before doing anything else (`origin.go`).
+Any page open in the user's browser can reach a local port, so the proxy checks the `Host` and `Origin` headers of every request, on every route, before doing anything else (`guardLocal`, in `origin.go`).
+
+`Host` must be `localhost`, `127.0.0.1` or `[::1]`, with any port or none. Any other host, an empty one included, gets a `403` with a `permission_error` that names it. This stops a site that points its own domain at `127.0.0.1`: for the browser its requests are same-origin, so a `GET` carries no `Origin` and the page could read the answer. The proxy listens only on `127.0.0.1`, so a client that reaches it through another name, such as an entry in the hosts file or `host.docker.internal`, has to send one of those three hosts.
 
 | `Origin` | Result |
 |---|---|
@@ -432,7 +434,7 @@ Any page open in the user's browser can reach a local port, so the proxy checks 
 | `http` or `https` on `localhost`, `127.0.0.1` or `[::1]`, any port | Served |
 | Anything else, `null` included | `403` with a `permission_error` that names the origin, without CORS headers |
 
-The host is compared whole, so `http://localhost.evil.example` is refused. The check covers a `POST` that the browser sends without a preflight.
+In both headers the host is compared whole, so `localhost.evil.example` is refused. The check covers a `POST` that the browser sends without a preflight.
 
 For an allowed origin, answers carry `Access-Control-Allow-Origin` with that origin and `Vary: Origin`. This applies to `/v1/messages`, `/v1/messages/count_tokens`, `/v1/models`, `/credits`, `/credits/history` and `/resolve`, successes and errors, with and without streaming, including the ones given before Kiro is asked. `/agents`, `/health` and `/dashboard` send no CORS headers. In Anthropic direct mode the CORS headers of Anthropic's answer are replaced by the proxy's.
 

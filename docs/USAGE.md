@@ -366,6 +366,10 @@ from any other page gets a `403` (`permission_error`), so a site you visit canno
 spend your credits. Claude Code, curl and the SDKs send no `Origin` header and
 are not affected.
 
+Every client has to call the proxy as `localhost`, `127.0.0.1` or `[::1]`. A
+request to any other host name, such as an entry in your hosts file or
+`host.docker.internal`, gets a `403` that names the host.
+
 An error message quotes up to 500 bytes of Kiro's answer, and none of it when the
 answer is not JSON, such as the page of a corporate firewall. The proxy's log has
 the whole answer. A `403` that does not name an access denial is treated as

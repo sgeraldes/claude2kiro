@@ -95,11 +95,16 @@ error terminal que llega antes del primer byte puede salir con su estado real.
   credencial se renueva una vez por pedido del cliente. Si no queda con qué reenviar, el error sigue
   siendo reintentable y el reenvío del cliente recibe la respuesta de un primer pedido.
 - Un pedido con un `Origin` que no es local se rechaza con 403 y `permission_error` antes de que corra
-  cualquier ruta (`guardOrigin`, en `origin.go`). Una página cualquiera abierta en el navegador puede
+  cualquier ruta (`guardLocal`, en `origin.go`). Una página cualquiera abierta en el navegador puede
   llegar al puerto local y gastar créditos, y un POST simple sale sin preflight. Se aceptan los pedidos
   sin `Origin` (Claude Code, curl, SDK), `app://localhost` (Claude Desktop) y `http` o `https` en
   `localhost`, `127.0.0.1` o `[::1]` con cualquier puerto. El host se compara entero y `null` se
   rechaza.
+- El mismo control rechaza un pedido cuyo `Host` no es `localhost`, `127.0.0.1` o `[::1]`, con puerto o
+  sin él. Un `Host` vacío también se rechaza. Un sitio puede apuntar su propio dominio a `127.0.0.1`:
+  para el navegador esos pedidos son del mismo origen, así que un GET sale sin `Origin` y la página
+  podría leer `/credits` o `/agents`. El proxy escucha solo en `127.0.0.1`, así que lo único que queda
+  afuera es un nombre propio apuntado a esa dirección. Lo prueba `proxy_host_test.go`.
 - Un origen aceptado recibe `Access-Control-Allow-Origin` con ese mismo origen y `Vary: Origin` en
   todas las respuestas de `/v1/messages`, también en 405, 413, falta de token y pedidos inválidos, y en
   las demás rutas que antes mandaban `*`. Sin `Origin` no se manda ninguna cabecera CORS. `OPTIONS`
