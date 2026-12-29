@@ -105,7 +105,7 @@ func TestProxyEndToEnd_CatchesUnservableModelPreflight(t *testing.T) {
 			Messages:  []AnthropicRequestMessage{{Role: "user", Content: "hi"}},
 		})
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(reqBody))
+		req := proxyRequest(http.MethodPost, "/v1/messages", bytes.NewReader(reqBody))
 		req.Header.Set("Origin", desktopOrigin)
 		mux.ServeHTTP(rec, req)
 
@@ -170,7 +170,7 @@ func TestProxyEndToEnd_ReactiveInvalidModelNoRetry(t *testing.T) {
 		Messages:  []AnthropicRequestMessage{{Role: "user", Content: "hi"}},
 	})
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(reqBody)))
+	mux.ServeHTTP(rec, proxyRequest(http.MethodPost, "/v1/messages", bytes.NewReader(reqBody)))
 
 	body := rec.Body.String()
 	if !strings.Contains(body, "invalid_request_error") {
@@ -211,7 +211,7 @@ func TestNonStreamSurfacesBackendError(t *testing.T) {
 		Messages:  []AnthropicRequestMessage{{Role: "user", Content: "hi"}},
 	})
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(reqBody)))
+	mux.ServeHTTP(rec, proxyRequest(http.MethodPost, "/v1/messages", bytes.NewReader(reqBody)))
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("non-stream backend error status = %d, want 400; body:\n%s", rec.Code, rec.Body.String())

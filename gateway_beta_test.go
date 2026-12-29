@@ -29,7 +29,7 @@ func TestUnknownBetasAndSafeguardsAreIgnored(t *testing.T) {
 			send := func(beta, extra string) string {
 				t.Helper()
 				body := fmt.Sprintf(`{"model":"claude-sonnet-4-5","max_tokens":10,"stream":%v,%s"messages":[{"role":"user","content":"hi"}]}`, stream, extra)
-				req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+				req := proxyRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
 				if beta != "" {
 					req.Header.Set("anthropic-beta", beta)
 				}

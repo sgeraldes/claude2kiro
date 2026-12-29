@@ -18,7 +18,7 @@ func countTokens(t *testing.T, method, body string) *httptest.ResponseRecorder {
 	var hits int32
 	streamTestSetup(t, func(w http.ResponseWriter, r *http.Request) { atomic.AddInt32(&hits, 1) })
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(method, "/v1/messages/count_tokens?beta=true", strings.NewReader(body))
+	req := proxyRequest(method, "/v1/messages/count_tokens?beta=true", strings.NewReader(body))
 	buildServerMux(logger.NewLogger(10)).ServeHTTP(rec, req)
 	if n := atomic.LoadInt32(&hits); n != 0 {
 		t.Errorf("the backend received %d requests, want none", n)
@@ -193,7 +193,7 @@ func TestCORSPreflight(t *testing.T) {
 			"":                            "content-type, authorization, x-api-key, anthropic-version, anthropic-beta",
 			"content-type,x-stainless-os": "content-type,x-stainless-os",
 		} {
-			req := httptest.NewRequest(http.MethodOptions, path, nil)
+			req := proxyRequest(http.MethodOptions, path, nil)
 			req.Header.Set("Origin", desktopOrigin)
 			if requested != "" {
 				req.Header.Set("Access-Control-Request-Headers", requested)

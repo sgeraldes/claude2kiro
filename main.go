@@ -4223,7 +4223,7 @@ func forwardToAnthropicWithHeaders(headers http.Header, body []byte) (*http.Resp
 
 // buildServerMux creates the HTTP mux with all endpoints using the logger.
 // Shared by TUI mode (startServerWithLogger) and run mode (runClaudeWithProxy).
-// Every endpoint is behind guardOrigin.
+// Every endpoint is behind guardLocal.
 func buildServerMux(lg *logger.Logger) http.Handler {
 	mux := http.NewServeMux()
 
@@ -4647,7 +4647,7 @@ func buildServerMux(lg *logger.Logger) http.Handler {
 		http.Error(w, "404 Not Found", http.StatusNotFound)
 	})
 
-	return guardOrigin(mux, lg)
+	return guardLocal(mux, lg)
 }
 
 var (

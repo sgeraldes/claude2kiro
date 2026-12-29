@@ -100,7 +100,7 @@ func TestProxyEndToEnd_TranslatesKiroResponse(t *testing.T) {
 		Messages:  []AnthropicRequestMessage{{Role: "user", Content: "hi"}},
 	})
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(reqBody))
+	req := proxyRequest(http.MethodPost, "/v1/messages", bytes.NewReader(reqBody))
 	mux.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
@@ -143,7 +143,7 @@ func TestProxyEndToEnd_SurfacesAccessDenied(t *testing.T) {
 		Messages:  []AnthropicRequestMessage{{Role: "user", Content: "hi"}},
 	})
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(reqBody)))
+	mux.ServeHTTP(rec, proxyRequest(http.MethodPost, "/v1/messages", bytes.NewReader(reqBody)))
 
 	body := rec.Body.String()
 	// The error event must be the non-retryable kind and must not claim the
@@ -180,7 +180,7 @@ func TestProxyEndToEnd_DoesNotRetryInvalidRequest(t *testing.T) {
 		Messages:  []AnthropicRequestMessage{{Role: "user", Content: "search"}},
 	})
 	requestBody := bytes.NewReader(reqBody)
-	request := httptest.NewRequest(http.MethodPost, "/v1/messages", requestBody)
+	request := proxyRequest(http.MethodPost, "/v1/messages", requestBody)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, request)
 

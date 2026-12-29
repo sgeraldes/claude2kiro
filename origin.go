@@ -34,26 +34,47 @@ func isLocalOrigin(origin string) bool {
 	case "app":
 		return u.Host == "localhost"
 	case "http", "https":
-		switch u.Hostname() {
-		case "localhost", "127.0.0.1", "::1":
-			return true
-		}
+		return isLoopbackHost(u.Host)
 	}
 	return false
 }
 
-// guardOrigin refuses requests from pages that are not allowed before any
-// route runs. Refusing to answer the preflight is not enough: a browser sends
-// a simple POST without one.
-func guardOrigin(next http.Handler, lg *logger.Logger) http.Handler {
+// isLoopbackHost reports whether host, with a port or without one, is a name
+// of this machine's loopback, the only address the proxy listens on. The colons
+// inside the brackets of an IPv6 address are not the port's.
+func isLoopbackHost(host string) bool {
+	if i := strings.LastIndexByte(host, ':'); i > strings.LastIndexByte(host, ']') {
+		host = host[:i]
+	}
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "[::1]":
+		return true
+	}
+	return false
+}
+
+// guardLocal refuses, before any route runs, the requests a page of another
+// site can send to the proxy:
+//
+//   - with that site's Origin. Refusing to answer the preflight is not enough:
+//     a browser sends a simple POST without one;
+//   - with that site's Host, when it points its own domain at 127.0.0.1. For the
+//     browser those are same-origin, so a GET carries no Origin and the page can
+//     read the answer.
+func guardLocal(next http.Handler, lg *logger.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !allowedOrigin(r) {
-			message := fmt.Sprintf("Requests from the origin %s are not allowed", strings.Join(r.Header.Values("Origin"), ", "))
-			lg.LogError(fmt.Sprintf("%s (%s %s)", message, r.Method, r.URL.Path))
-			writeNonStreamError(w, lg, http.StatusForbidden, "permission_error", message)
+		var message string
+		switch {
+		case !isLoopbackHost(r.Host):
+			message = fmt.Sprintf("Requests to the host %q are not allowed; use localhost or 127.0.0.1", r.Host)
+		case !allowedOrigin(r):
+			message = fmt.Sprintf("Requests from the origin %s are not allowed", strings.Join(r.Header.Values("Origin"), ", "))
+		default:
+			next.ServeHTTP(w, r)
 			return
 		}
-		next.ServeHTTP(w, r)
+		lg.LogError(fmt.Sprintf("%s (%s %s)", message, r.Method, r.URL.Path))
+		writeNonStreamError(w, lg, http.StatusForbidden, "permission_error", message)
 	})
 }
 

@@ -346,7 +346,7 @@ func TestResolveEndpoint(t *testing.T) {
 	mux := buildServerMux(logger.NewLogger(10))
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/resolve?model=glm-5", nil))
+	mux.ServeHTTP(rec, proxyRequest(http.MethodGet, "/resolve?model=glm-5", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /resolve status = %d, want 200", rec.Code)
 	}
@@ -359,7 +359,7 @@ func TestResolveEndpoint(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/resolve", nil))
+	mux.ServeHTTP(rec, proxyRequest(http.MethodGet, "/resolve", nil))
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("GET /resolve without model status = %d, want 400", rec.Code)
 	}

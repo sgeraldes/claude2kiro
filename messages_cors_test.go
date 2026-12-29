@@ -99,7 +99,7 @@ func TestRequestsAreTakenOnlyFromAllowedOrigins(t *testing.T) {
 				log := &bodyLog{}
 				backend, _ := stepBackend(log, writtenAnswer)
 				streamTestSetup(t, backend)
-				req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+				req := proxyRequest(tc.method, tc.path, strings.NewReader(tc.body))
 				// A simple request: a browser sends it without a preflight.
 				req.Header.Set("Content-Type", "text/plain")
 				if origin != "" {
@@ -145,7 +145,7 @@ func TestEveryRouteChecksTheOrigin(t *testing.T) {
 		"/agents": false, "/health": false, "/dashboard": false, "/unknown": false,
 	} {
 		send := func(origins ...string) *httptest.ResponseRecorder {
-			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req := proxyRequest(http.MethodGet, path, nil)
 			for _, o := range origins {
 				req.Header.Add("Origin", o)
 			}
@@ -182,7 +182,7 @@ func TestDirectModeKeepsTheProxysCORSHeaders(t *testing.T) {
 						h.Set("Access-Control-Expose-Headers", "request-id")
 						return &http.Response{StatusCode: http.StatusOK, Header: h, Body: io.NopCloser(strings.NewReader("{}"))}, nil
 					})
-					req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`))
+					req := proxyRequest(http.MethodPost, path, strings.NewReader(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`))
 					if origin != "" {
 						req.Header.Set("Origin", origin)
 					}
@@ -257,7 +257,7 @@ func TestMessagesEarlyAnswersCarryCORS(t *testing.T) {
 				maxRequestBytes = tc.limit
 				t.Cleanup(func() { maxRequestBytes = orig })
 			}
-			req := httptest.NewRequest(tc.method, "/v1/messages", strings.NewReader(tc.body))
+			req := proxyRequest(tc.method, "/v1/messages", strings.NewReader(tc.body))
 			req.Header.Set("Origin", desktopOrigin)
 			rec := httptest.NewRecorder()
 			buildServerMux(logger.NewLogger(10)).ServeHTTP(rec, req)

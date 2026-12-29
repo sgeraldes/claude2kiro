@@ -66,7 +66,7 @@ func TestAnthropicDirectForwardsToTheSamePath(t *testing.T) {
 					return &http.Response{StatusCode: http.StatusTeapot, Header: h, Body: io.NopCloser(strings.NewReader(sent))}, nil
 				})
 				lg := logger.NewLogger(20)
-				req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+				req := proxyRequest(http.MethodPost, path, strings.NewReader(body))
 				req.Header.Set("X-Api-Key", "test-key")
 				rec := httptest.NewRecorder()
 				buildServerMux(lg).ServeHTTP(rec, req)
