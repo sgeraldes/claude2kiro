@@ -1,8 +1,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/sgeraldes/claude2kiro/internal/config"
@@ -20,8 +24,55 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "%s=%q is set in the environment: this test suite runs as the unnamed profile. Unset it and run again.\n", profile.EnvVar, v)
 		os.Exit(2)
 	}
+	os.Exit(runIsolated(m))
+}
+
+// runIsolated runs the suite without the developer's home or the network.
+// Building the server starts the credit recorder and warms the model catalog in
+// the background: a test that forgets to replace them would otherwise call Kiro
+// with the developer's own token.
+func runIsolated(m *testing.M) int {
+	// Some tests run this binary again as another process on their own home,
+	// which that process must keep.
+	const isolated = "CLAUDE2KIRO_TEST_ISOLATED"
+	if os.Getenv(isolated) == "" {
+		home, err := os.MkdirTemp("", "claude2kiro-test-home")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		defer os.RemoveAll(home)
+		for name, value := range map[string]string{"HOME": home, "USERPROFILE": home, isolated: "1"} {
+			if err := os.Setenv(name, value); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
+		}
+	}
 	// Without this, the first test to read the config loads the developer's
 	// own, whose fallback profiles change how often a request is resent.
 	config.Set(config.Default())
-	os.Exit(m.Run())
+
+	transport := http.DefaultTransport.(*http.Transport)
+	transport.Proxy = nil
+	transport.DialContext = dialLoopback
+	return m.Run()
+}
+
+// dialLoopback refuses every address that is not on this machine.
+func dialLoopback(ctx context.Context, network, address string) (net.Conn, error) {
+	if !isLoopbackHost(address) {
+		return nil, fmt.Errorf("a test tried to reach %s: tests only talk to local servers", address)
+	}
+	return (&net.Dialer{}).DialContext(ctx, network, address)
+}
+
+func TestTheSuiteCannotReachTheNetwork(t *testing.T) {
+	resp, err := http.Get("http://kiro.invalid/")
+	if err == nil {
+		resp.Body.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "tests only talk to local servers") {
+		t.Errorf("error = %v, want the dial refused", err)
+	}
 }
