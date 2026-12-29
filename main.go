@@ -3339,12 +3339,7 @@ func selfUpdate() {
 	// Download new binary. Bound the connection phases (dial, TLS, headers) so
 	// a hung server fails fast, but leave total transfer time uncapped so a
 	// slow-but-progressing download of a ~19MB binary still completes.
-	dlClient := &http.Client{Transport: &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
-	}}
+	dlClient := boundedClient(30 * time.Second)
 	dlResp, err := dlClient.Get(downloadURL)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Download failed: %v\n", err)
@@ -3865,12 +3860,7 @@ func testProxy() {
 	// Bound connection phases only: the streamed generation body may take a
 	// while, but headers arrive quickly — a server that never responds must
 	// fail the diagnostic instead of hanging it.
-	client := &http.Client{Transport: &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: cfg.Network.HTTPTimeout,
-	}}
+	client := boundedClient(cfg.Network.HTTPTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: Request failed: %v\n", err)
@@ -4713,6 +4703,21 @@ func startServerWithLogger(port string, lg *logger.Logger) {
 		lg.LogInfo(fmt.Sprintf("Proxy exited unexpectedly — auto-restarting in %s (attempt %d/%d)", backoff, restarts, maxRestarts))
 		time.Sleep(backoff)
 	}
+}
+
+// dialContext opens the connections of boundedClient. The tests replace it, so
+// that none of them can leave this machine.
+var dialContext = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+
+// boundedClient bounds the connection phases (dial, TLS, headers) and leaves
+// the transfer of the body uncapped.
+func boundedClient(headerTimeout time.Duration) *http.Client {
+	return &http.Client{Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           dialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: headerTimeout,
+	}}
 }
 
 // serveProxyOnce runs one bind+serve cycle for the TUI-mode proxy. It returns
@@ -6624,45 +6629,7 @@ func loginIdC(provider, startUrl, region string) {
 	fail := loginFailer(outcome, errChan)
 	deliver := loginDeliverer(outcome, authCodeChan)
 
-	// Create HTTP server for callback
-	mux := http.NewServeMux()
-	server := &http.Server{Handler: mux}
-
-	mux.HandleFunc("/oauth/callback", func(w http.ResponseWriter, r *http.Request) {
-		// Validate state
-		receivedState := r.URL.Query().Get("state")
-		if receivedState != state {
-			fail(fmt.Errorf("state mismatch"))
-			http.Error(w, "Invalid state parameter", http.StatusBadRequest)
-			return
-		}
-
-		// Check for error
-		if errParam := r.URL.Query().Get("error"); errParam != "" {
-			errDesc := r.URL.Query().Get("error_description")
-			fail(fmt.Errorf("OAuth error: %s - %s", errParam, errDesc))
-			http.Error(w, fmt.Sprintf("Authentication failed: %s", errDesc), http.StatusBadRequest)
-			return
-		}
-
-		// Get auth code
-		code := r.URL.Query().Get("code")
-		if code == "" {
-			fail(fmt.Errorf("no authorization code received"))
-			http.Error(w, "No authorization code received", http.StatusBadRequest)
-			return
-		}
-
-		// Send success response
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Login Successful</title>
-			<style>body{font-family:system-ui;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:linear-gradient(135deg,#667eea,#764ba2)}
-			.box{text-align:center;background:#fff;padding:40px 60px;border-radius:16px;box-shadow:0 10px 40px rgba(0,0,0,.2)}h1{color:#333}p{color:#666}</style>
-			</head><body><div class="box"><h1>✓ Login Successful!</h1><p>You can close this window.</p></div></body></html>`))
-
-		deliver(code)
-	})
+	server := &http.Server{Handler: loginCallbackHandler(state, fail, deliver)}
 
 	// Start server in goroutine
 	go func() {
@@ -7324,6 +7291,48 @@ func loginDeliverer(o *loginOutcome, codeChan chan<- string) func(string) {
 			}
 		})
 	}
+}
+
+// loginCallbackHandler takes the browser back from the login page: it gives the
+// authorization code to deliver, or the reason there is none to fail.
+func loginCallbackHandler(state string, fail func(error), deliver func(string)) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/oauth/callback", func(w http.ResponseWriter, r *http.Request) {
+		// Validate state
+		receivedState := r.URL.Query().Get("state")
+		if receivedState != state {
+			fail(fmt.Errorf("state mismatch"))
+			http.Error(w, "Invalid state parameter", http.StatusBadRequest)
+			return
+		}
+
+		// Check for error
+		if errParam := r.URL.Query().Get("error"); errParam != "" {
+			errDesc := r.URL.Query().Get("error_description")
+			fail(fmt.Errorf("OAuth error: %s - %s", errParam, errDesc))
+			http.Error(w, fmt.Sprintf("Authentication failed: %s", errDesc), http.StatusBadRequest)
+			return
+		}
+
+		// Get auth code
+		code := r.URL.Query().Get("code")
+		if code == "" {
+			fail(fmt.Errorf("no authorization code received"))
+			http.Error(w, "No authorization code received", http.StatusBadRequest)
+			return
+		}
+
+		// Send success response
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Login Successful</title>
+			<style>body{font-family:system-ui;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:linear-gradient(135deg,#667eea,#764ba2)}
+			.box{text-align:center;background:#fff;padding:40px 60px;border-radius:16px;box-shadow:0 10px 40px rgba(0,0,0,.2)}h1{color:#333}p{color:#666}</style>
+			</head><body><div class="box"><h1>✓ Login Successful!</h1><p>You can close this window.</p></div></body></html>`))
+
+		deliver(code)
+	})
+	return mux
 }
 
 // shutdownLoginServer closes the callback server with a deadline, so a
