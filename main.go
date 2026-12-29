@@ -838,9 +838,10 @@ func modelUnavailableMessage(requested, kiroID string) string {
 func writeModelUnavailable(w http.ResponseWriter, message string) int {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusBadRequest)
-	_ = json.NewEncoder(w).Encode(nonRetryableError(message))
-	return http.StatusBadRequest
+	e := nonRetryableError(message)
+	w.WriteHeader(e.status)
+	_ = json.NewEncoder(w).Encode(e.envelope())
+	return e.status
 }
 
 // staticModelList returns a curated list of Kiro models built from the static
@@ -5062,7 +5063,8 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 					ferr = fmt.Errorf("identity switches exhausted after %d", switches)
 				}
 				lg.LogError(fmt.Sprintf("Credits exhausted convId=%s identity=%s reason=%s: %v", shortID(cwReq.ConversationState.ConversationId), profile.ActiveLabel(), reason, ferr))
-				sendNonRetryableErrorEvent(w, quotaExhaustedMessage(reason, ferr))
+				noCredits, _ := classifyKiroError(resp.StatusCode, body, rejected(anthropicReq.Model, &cwReq, len(cwReqBody), inputLimit, ferr))
+				sendClientError(w, noCredits)
 				return ""
 			}
 			switches++
@@ -5079,8 +5081,7 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 		// The backend rejected a reasoning signature the history carried. Resend
 		// once without any reasoning and forget the rejected turns; the model
 		// then plans again. This is not a transient retry and never repeats.
-		signatureInvalid := resp.StatusCode == 400 && isThinkingSignatureInvalid(body)
-		if signatureInvalid && !reasoningStripped && cwReq.reasoning.turns > 0 {
+		if resp.StatusCode == 400 && isThinkingSignatureInvalid(body) && !reasoningStripped && cwReq.reasoning.turns > 0 {
 			reasoningStripped = true
 			turns, size := cwReq.reasoning.turns, cwReq.reasoning.bytes
 			reasoningStore.Evict(cwReq.stripReasoning()...)
@@ -5097,14 +5098,9 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 			continue
 		}
 
-		// Permanent 400s cannot succeed when resent unchanged. Classify the known
-		// structured reasons once and reuse them in both retry and error handling.
-		contextTooLong := resp.StatusCode == 400 && isContextLengthExceeded(body)
-		requestBodyInvalid := resp.StatusCode == 400 && isRequestBodyInvalid(body)
-
-		// Same for a 400 INVALID_MODEL_ID: the model id does not exist on the
-		// backend, so every retry fails identically.
-		invalidModel := resp.StatusCode == 400 && isInvalidModelID(body)
+		// Permanent rejections cannot succeed when resent unchanged. Classify
+		// them once, for both the retry decision and the error the client gets.
+		rejection, terminal := classifyKiroError(resp.StatusCode, body, rejected(anthropicReq.Model, &cwReq, len(cwReqBody), inputLimit, nil))
 
 		// Retry flaky 400s AND transient backend overload (429/503, or a 500
 		// "unexpectedly high load ... please try again") with jittered backoff.
@@ -5160,7 +5156,7 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 			}
 		}
 
-		if attempt < maxAttempts-1 && (overloaded || (resp.StatusCode == 400 && !contextTooLong && !requestBodyInvalid && !invalidModel && !signatureInvalid)) {
+		if attempt < maxAttempts-1 && (overloaded || (resp.StatusCode == 400 && !terminal)) {
 			if overloaded {
 				lg.LogInfo(fmt.Sprintf("Backend overloaded status=%d convId=%s attempt=%d/%d — backing off: %s", resp.StatusCode, shortID(cwReq.ConversationState.ConversationId), attempt+1, maxAttempts, strings.TrimSpace(string(body))))
 			} else {
@@ -5174,12 +5170,16 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 			debug.WriteDebugFileWithScrub("cw-FAILED", cwReqBody)
 		}
 		finalError := fmt.Sprintf("FINAL ERROR convId=%s status=%d: %s", shortID(cwReq.ConversationState.ConversationId), resp.StatusCode, string(body))
-		if contextTooLong {
-			finalError += " - " + contextTooLongHint
+		if rejection.hint != "" {
+			finalError += " - " + rejection.hint
 		}
 		lg.LogError(finalError)
 
-		if resp.StatusCode == 403 && isInvalidBearerToken(body) {
+		if terminal {
+			// The generic path below would label it overloaded_error (which the
+			// Anthropic SDK auto-retries) and hide the real cause.
+			sendClientError(w, rejection)
+		} else if resp.StatusCode == 403 { // a rejected bearer token
 			switch {
 			case lastRecoverErr != nil && strings.Contains(lastRecoverErr.Error(), "every configured identity is unavailable"):
 				sendNonRetryableErrorEvent(w, fmt.Sprintf("the backend rejected the bearer token and no identity is left: %v", lastRecoverErr))
@@ -5188,37 +5188,6 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 			default:
 				sendErrorEvent(w, flusher, "error", fmt.Errorf("the backend rejected the bearer token after %d requests (refreshes and identity switches included). Please re-login", sent))
 			}
-		} else if contextTooLong {
-			// The request exceeded Kiro's input-size limit. Retrying can't help,
-			// and the generic path below would label it overloaded_error (which
-			// the Anthropic SDK auto-retries), hiding the real cause behind a
-			// generic "API Error". Surface it as non-retryable, in the words the
-			// client acts on.
-			sendNonRetryableErrorEvent(w, contextTooLongMessage(len(cwReqBody), inputLimit))
-		} else if requestBodyInvalid {
-			// Schema-invalid requests are deterministic. Preserve Kiro's detail but
-			// classify the error as non-retryable so the client does not resend it.
-			sendNonRetryableErrorEvent(w, fmt.Sprintf(
-				"Kiro rejected the request body as invalid: %s", strings.TrimSpace(string(body))))
-		} else if signatureInvalid {
-			// Rejected even without reasoning (or again after the fallback):
-			// resending the same request cannot help.
-			sendNonRetryableErrorEvent(w, fmt.Sprintf(
-				"Kiro rejected a reasoning signature: %s", strings.TrimSpace(string(body))))
-		} else if invalidModel {
-			// Kiro does not serve this model id at all (backstop for when the
-			// pre-flight check couldn't run because the catalog was cold).
-			// Non-retryable, so the user sees the cause and the fix instead of a
-			// silent retry loop. Name the id the failed request actually carried.
-			sendNonRetryableErrorEvent(w, modelUnavailableMessage(
-				anthropicReq.Model, cwReq.ConversationState.CurrentMessage.UserInputMessage.ModelId))
-		} else if resp.StatusCode == 403 {
-			// 403 with a valid token is access denial — most commonly a model
-			// this Kiro account/plan does not expose. Send a non-retryable
-			// error so Claude Code surfaces it instead of retrying forever.
-			sendNonRetryableErrorEvent(w, fmt.Sprintf(
-				"Kiro rejected model %q (resolved to %q): %s — this usually means the model is not available on your Kiro account/plan. Run 'claude2kiro models' to see your account's model list, then switch with /model <id>.",
-				anthropicReq.Model, getKiroModelID(anthropicReq.Model), strings.TrimSpace(string(body))))
 		} else {
 			sendErrorEvent(w, flusher, "error", fmt.Errorf("CodeWhisperer Error: %s", string(body)))
 		}
@@ -7799,7 +7768,7 @@ func adoptReplacedCredentials(rejected TokenData) (bool, error) {
 
 // handleNonStreamRequest handles non-streaming requests. It returns the HTTP
 // status it wrote so the caller's response log reflects backend errors instead
-// of a hardcoded 200 (streaming has no such choice: SSE commits 200 up front).
+// of a hardcoded 200.
 func handleNonStreamRequest(w http.ResponseWriter, anthropicReq AnthropicRequest, lg *logger.Logger, sessionID, requestID string) int {
 	return handleNonStreamRequestCtx(context.Background(), w, anthropicReq, lg, sessionID, requestID)
 }
@@ -7978,13 +7947,8 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 					ferr = fmt.Errorf("identity switches exhausted after %d", switches)
 				}
 				logError(fmt.Sprintf("Credits exhausted (non-stream) identity=%s reason=%s: %v", profile.ActiveLabel(), reason, ferr))
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(resp.StatusCode)
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"type":  "error",
-					"error": map[string]any{"type": "invalid_request_error", "message": quotaExhaustedMessage(reason, ferr)},
-				})
-				return resp.StatusCode
+				noCredits, _ := classifyKiroError(resp.StatusCode, cwRespBody, rejected(anthropicReq.Model, &cwReq, len(cwReqBody), inputLimit, ferr))
+				return writeNonStreamError(w, lg, noCredits.status, noCredits.errType, noCredits.message)
 			}
 			switches++
 			logInfo(fmt.Sprintf("Credits exhausted (%s, non-stream) — switched to identity %s, retrying transparently", reason, profile.ActiveLabel()))
@@ -8031,34 +7995,21 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 
 	// Surface backend errors as real Anthropic error envelopes. An error JSON
 	// parsed as a binary event stream yields zero events, which used to come
-	// back as a 200 with empty content — invisible to the client.
+	// back as a 200 with empty content — invisible to the client. A rejection
+	// that resending cannot fix is the same error as on a stream; anything else
+	// keeps Kiro's status.
 	if resp.StatusCode != http.StatusOK {
-		contextTooLong := resp.StatusCode == 400 && isContextLengthExceeded(cwRespBody)
+		rejection, terminal := classifyKiroError(resp.StatusCode, cwRespBody, rejected(anthropicReq.Model, &cwReq, len(cwReqBody), inputLimit, nil))
 		errorLine := fmt.Sprintf("Non-stream CodeWhisperer error status=%d: %s", resp.StatusCode, string(cwRespBody))
-		if contextTooLong {
-			errorLine += " - " + contextTooLongHint
+		if rejection.hint != "" {
+			errorLine += " - " + rejection.hint
 		}
 		logError(errorLine)
-		errType := "api_error"
-		msg := fmt.Sprintf("CodeWhisperer error (status %d): %s", resp.StatusCode, strings.TrimSpace(string(cwRespBody)))
-		switch {
-		case resp.StatusCode == 400 && isInvalidModelID(cwRespBody):
-			errType = "invalid_request_error"
-			msg = modelUnavailableMessage(
-				anthropicReq.Model, cwReq.ConversationState.CurrentMessage.UserInputMessage.ModelId)
-		case contextTooLong:
-			errType = "invalid_request_error"
-			msg = contextTooLongMessage(len(cwReqBody), inputLimit)
+		if terminal {
+			return writeNonStreamError(w, lg, rejection.status, rejection.errType, rejection.message)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(resp.StatusCode)
-		if encErr := json.NewEncoder(w).Encode(map[string]any{
-			"type":  "error",
-			"error": map[string]any{"type": errType, "message": msg},
-		}); encErr != nil && lg != nil {
-			lg.LogError(fmt.Sprintf("Non-stream error envelope write failed: %v", encErr))
-		}
-		return resp.StatusCode
+		return writeNonStreamError(w, lg, resp.StatusCode, "api_error",
+			fmt.Sprintf("CodeWhisperer error (status %d): %s", resp.StatusCode, strings.TrimSpace(string(cwRespBody))))
 	}
 
 	// Debug: save CW request/response only when KIRO_DEBUG is set
@@ -8614,26 +8565,17 @@ func retryBackoff(attempt int) time.Duration {
 	return backoff/2 + time.Duration(cryptoRandIntn(half+1))
 }
 
-// nonRetryableError is the Anthropic error envelope typed
-// invalid_request_error, which the client shows to the user. sendErrorEvent
-// uses overloaded_error, which the Anthropic SDK auto-retries: correct for
-// transient failures, wrong for permanent ones like an unavailable model.
-func nonRetryableError(message string) map[string]any {
-	return map[string]any{
-		"type": "error",
-		"error": map[string]any{
-			"type":    "invalid_request_error",
-			"message": message,
-		},
-	}
+// sendNonRetryableErrorEvent ends a streaming request with nonRetryableError.
+func sendNonRetryableErrorEvent(w *keepaliveWriter, message string) {
+	sendClientError(w, nonRetryableError(message))
 }
 
-// sendNonRetryableErrorEvent ends a streaming request with nonRetryableError: as an
-// HTTP 400, like Anthropic's own API, when nothing has been sent yet, and as an
-// SSE event once the stream has started.
-func sendNonRetryableErrorEvent(w *keepaliveWriter, message string) {
-	envelope := nonRetryableError(message)
-	if body, err := jsonStr.Marshal(envelope); err == nil && w.writeError(http.StatusBadRequest, body) {
+// sendClientError ends a streaming request with e: as a plain HTTP error, like
+// Anthropic's own API, when nothing has been sent yet, and as an SSE event once
+// the stream has started.
+func sendClientError(w *keepaliveWriter, e clientError) {
+	envelope := e.envelope()
+	if body, err := jsonStr.Marshal(envelope); err == nil && w.writeError(e.status, body) {
 		return
 	}
 	sendSSEEvent(w, w, "error", envelope, nil)
