@@ -97,7 +97,7 @@ try {
             @('no-kiro', { param($c) }, 'trabajo', '', 'no es de Kiro'),
             @('sin-vuelta', { param($c) }, 'kiro-default', 'otro', 'No existe el perfil de vuelta otro'),
             @('sin-selector', { param($c) $c.Entorno.Selector += '.no' }, 'kiro-default', '', 'install.cmd'),
-            @('sin-proxy', { param($c) $c.Entorno.Proxy += '.no' }, 'kiro-default', '', 'install.ps1'),
+            @('sin-proxy', { param($c) $c.Entorno.Proxy += '.no' }, 'kiro-default', '', 'No se encontró claude2kiro-proxy.exe'),
             @('proxy-viejo', { param($c) $c.Entorno.Registra = $false }, 'kiro-default', '', '&& Move-Item'),
             @('puerto-viejo', { param($c) $c.Entorno.EnElPuerto = 'no registra' }, 'kiro-default', '', 'En el puerto 8080'),
             @('ps5', { param($c) $c.Entorno.VersionPowerShell = [version]'5.1' }, 'kiro-default', '', 'pwsh'),
@@ -185,6 +185,161 @@ try {
         Assert-Igual (Get-Salidas $c) '' 'archivos'
     }
 
+    Test-Caso 'un --switch que falla después de cambiar el perfil lo devuelve' {
+        $c = New-Caso 'switch-a-medias'
+        $c.Entorno.CambiarSimulado = $c.Entorno.Cambiar
+        $c.Entorno.Cambiar = {
+            param($e, $p)
+            $r = & $e.CambiarSimulado $e $p
+            if ($p -eq 'kiro-default') { $r.Codigo = 2 }
+            return $r
+        }
+        $corrida = Start-Medicion $c
+        Assert-Igual ($corrida.PS.EndInvoke($corrida.Espera)) 1 'código'
+        Assert-Igual ($c.Entorno.Cambios -join ' ') 'kiro-default trabajo' 'llamadas a --switch'
+        Assert-Igual "$($c.Entorno.Activo) $($c.Entorno.Aperturas)" 'trabajo 1' 'perfil y Desktop'
+        Assert-Igual (Get-Mostrado $corrida).Contains('No hubo cambios') $false 'aviso'
+    }
+
+    # ping stands for a selector that does not answer. It ends by itself.
+    Test-Caso 'deja de esperar a un --switch que no contesta y muestra el comando de vuelta' {
+        foreach ($cual in 'kiro-default', 'trabajo') {
+            $c = New-Caso "colgado-$cual"
+            $c.Entorno.Colgado = $cual
+            $c.Entorno.CambiarSimulado = $c.Entorno.Cambiar
+            $c.Entorno.Cambiar = {
+                param($e, $p)
+                if ($p -ne $e.Colgado) { return & $e.CambiarSimulado $e $p }
+                $e.Cambios.Add($p)
+                return Invoke-Programa ([IO.Path]::Combine($env:SystemRoot, 'System32\ping.exe')) @('-n', '8', '127.0.0.1') 'El selector' 1 $e
+            }
+            $corrida = Start-Medicion $c
+            Assert-Igual ($corrida.PS.EndInvoke($corrida.Espera)) 1 "$cual`: código"
+            $visto = Get-Mostrado $corrida
+            $comando = "& '$($c.Entorno.Selector)' --switch 'trabajo'"
+            Assert-Contiene $visto 'El selector todavía no contestó. Se deja de esperar en' $cual
+            Assert-Contiene $visto 'puede ser el de antes o el nuevo' $cual
+            Assert-Igual ($visto.IndexOf($comando) -ge 0 -and $visto.IndexOf($comando) -lt $visto.IndexOf('Cambiando al perfil')) $true "$cual`: comando antes de cambiar"
+            Assert-Igual ($visto.LastIndexOf($comando) -gt $visto.IndexOf('puede ser el de antes')) $true "$cual`: comando al final"
+            Assert-Igual $c.Entorno.EnCurso.HasExited $false "$cual`: sigue corriendo"
+            if ($cual -eq 'trabajo') {
+                Assert-Igual "$($c.Entorno.Cambios -join ' ') $($c.Entorno.Aperturas)" 'kiro-default trabajo 1' $cual
+                Assert-Igual (Get-Salidas $c) ($siete -join ' ') "$cual`: archivos"
+            }
+            else { Assert-Igual "$($c.Entorno.Cambios -join ' ') $($c.Entorno.Aperturas)" 'kiro-default 0' $cual }
+        }
+    }
+
+    Test-Caso 'con Ctrl+C durante el cambio espera al selector antes de volver' {
+        $c = New-Caso 'ctrl-c-cambio'
+        $c.Entorno.CambiarSimulado = $c.Entorno.Cambiar
+        $c.Entorno.Cambiar = {
+            param($e, $p)
+            $r = & $e.CambiarSimulado $e $p
+            $null = Invoke-Programa ([IO.Path]::Combine($env:SystemRoot, 'System32\ping.exe')) @('-n', '3', '127.0.0.1') 'El selector' 30 $e
+            return $r
+        }
+        $corrida = Start-Medicion $c
+        $limite = [datetime]::Now.AddSeconds(30)
+        while (-not $c.Entorno.EnCurso -and [datetime]::Now -lt $limite) { [Threading.Thread]::Sleep(20) }
+        $corrida.PS.Stop()
+        Assert-Contiene (Get-Mostrado $corrida) 'El selector sigue cambiando el perfil' 'aviso'
+        Assert-Igual "$($c.Entorno.Cambios -join ' ') $($c.Entorno.Activo)" 'kiro-default trabajo trabajo' "llamadas a --switch`n$(Get-Mostrado $corrida)"
+    }
+
+    Test-Caso 'busca el proxy donde lo busca el selector' {
+        $carpeta = [IO.Path]::Combine($raiz, 'ruta')
+        $carpetas.Add($carpeta)
+        $null = [IO.Directory]::CreateDirectory($carpeta)
+        $exe = [IO.Path]::Combine($carpeta, 'claude2kiro-proxy.exe')
+        $otro = [IO.Path]::Combine($raiz, 'otro.exe')
+        Write-Prueba $exe 'x'
+        Write-Prueba $otro 'x'
+        $no = [IO.Path]::Combine($raiz, 'no')
+        Assert-Igual (Get-RutaProxy $otro $carpeta '') $otro 'la variable primero'
+        Assert-Igual (Get-RutaProxy "$otro.no" $carpeta '') $exe 'la variable que no es un archivo se saltea'
+        Assert-Igual (Get-RutaProxy $raiz $carpeta '') $exe 'la variable que es una carpeta se saltea'
+        Assert-Igual (Get-RutaProxy '' $no ".;ruta;;$no;`"$carpeta\`"") $exe 'PATH con comillas'
+        Assert-Igual (Get-RutaProxy '' $no "$carpeta\") $exe 'PATH con barra al final'
+        Assert-Igual (Get-RutaProxy '' $no '.;ruta') "$no\claude2kiro-proxy.exe" 'no está'
+    }
+
+    # The part that swaps the files runs for real, in a folder with an apostrophe.
+    Test-Caso 'el comando de instalar acepta un apóstrofo y repone el proxy si falla' {
+        $carpeta = [IO.Path]::Combine($raiz, "o'brien")
+        $carpetas.Add($carpeta)
+        $null = [IO.Directory]::CreateDirectory($carpeta)
+        $exe = [IO.Path]::Combine($carpeta, 'p.exe')
+        $pwsh = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        $cambiar = {
+            param($comando)
+            $errores = $null
+            $null = [Management.Automation.Language.Parser]::ParseInput($comando, [ref]$null, [ref]$errores)
+            Assert-Igual $errores.Count 0 $comando
+            Assert-Contiene $comando 'git switch main && git pull' 'rama'
+            $null = Invoke-Programa $pwsh @('-NoProfile', '-Command', $comando.Substring($comando.IndexOf(' . && ') + 6)) 'El cambio' 60
+        }
+        Write-Prueba "$exe.nuevo" 'uno'
+        $escritos.Add($exe)
+        & $cambiar (Get-ComandoInstalar $exe)
+        Assert-Igual ([IO.File]::ReadAllText($exe)) 'uno' 'sin proxy instalado'
+
+        $comando = Get-ComandoInstalar $exe
+        $anterior = "$carpeta\" + [regex]::Match($comando, 'p\.exe\.anterior-[\d-]+').Value
+        $escritos.Add($anterior)
+        & $cambiar $comando
+        Assert-Igual ([IO.File]::ReadAllText($exe)) 'uno' 'falta el nuevo: queda el de antes'
+
+        Write-Prueba "$exe.nuevo" 'dos'
+        & $cambiar $comando
+        Assert-Igual ([IO.File]::ReadAllText($exe)) 'dos' 'el nuevo'
+        Assert-Igual ([IO.File]::ReadAllText($anterior)) 'uno' 'el de antes se conserva'
+    }
+
+    Test-Caso 'avisa si no puede leer la ruta de un proceso claude' {
+        $null = @(Get-RutasClaude)
+        $c = New-Caso 'ilegibles'
+        $c.Entorno.Ilegibles = 2
+        $corrida = Start-Medicion $c
+        Assert-Igual ($corrida.PS.EndInvoke($corrida.Espera)) 0 'código'
+        Assert-Contiene (Get-Mostrado $corrida) 'No se pudo leer la ruta de 2 procesos claude' 'aviso'
+    }
+
+    Test-Caso 'oculta las credenciales del log de Desktop' {
+        $token = 'abc123DEF456' * 4
+        foreach ($t in @(
+                @('{"inferenceGatewayApiKey":"a b\"c","url":"http://x"}', '{"inferenceGatewayApiKey":[oculto],"url":"http://x"}'),
+                @('"{\"gatewayToken\":\"corto\",\"n\":1}"', '"{\"gatewayToken\":[oculto],\"n\":1}"'),
+                @("  apiKey: 'corto',`n  modo: '3p'", "  apiKey: [oculto],`n  modo: '3p'"),
+                @("client_secret:`n  corto`nfin", "client_secret:`n  [oculto]`nfin"),
+                @('Authorization: Bearer corto fin', 'Authorization: [oculto] fin'),
+                @('"password": "sin cierre y', '"password": [oculto]'),
+                @('apiKeys: ["a", "b"], n: 1', 'apiKeys: [oculto], n: 1'),
+                @('envío bearer abcdefghijkl123 listo', 'envío bearer [oculto] listo'),
+                @('usa sk-ant-abc_12345678 y eyJhbGciOi.JIUzI1', 'usa [oculto] y [oculto]'),
+                @("suelto $token fin", 'suelto [oculto] fin'),
+                @('hasApiKey: true, token: null', 'hasApiKey: true, token: null'),
+                @('[custom-3p] 3P mode active, sesión 0f8fad5b-d9cb-469f-a165-70867728950e', '[custom-3p] 3P mode active, sesión 0f8fad5b-d9cb-469f-a165-70867728950e')
+            )) {
+            Assert-Igual (Hide-Claves $t[0]) $t[1] 'oculto'
+        }
+    }
+
+    Test-Caso 'avisa en resultado.md si falta el principio de un log' {
+        $c = New-Caso 'falta-principio'
+        $c.Entorno.LeerSimulado = $c.Entorno.Leer
+        $c.Entorno.Leer = {
+            param($e, $p)
+            if (-not $e.Lecturas) { foreach ($log in $e.LogDesktop, $e.LogDelDia) { [IO.File]::WriteAllText($log, "otro`n") } }
+            & $e.LeerSimulado $e $p
+        }
+        Assert-Igual (Invoke-Medicion $c.Entorno 'kiro-default' '' $c.Salida $false) 0 'código'
+        $resultado = [IO.File]::ReadAllText([IO.Path]::Combine($c.Salida, 'resultado.md'))
+        Assert-Contiene $resultado 'Falta el principio de `desktop-main.log`' 'Desktop'
+        Assert-Contiene $resultado 'Falta el principio de `proxy.log`' 'proxy'
+        Assert-Contiene ([IO.File]::ReadAllText([IO.Path]::Combine($c.Salida, 'desktop-main.log'))) 'otro' 'lo que queda'
+    }
+
     Test-Caso 'el recorrido completo guarda los siete archivos y vuelve al perfil' {
         $c = New-Caso 'completo'
         Assert-Igual (Invoke-Medicion $c.Entorno 'kiro-default' '' $c.Salida $false) 0 'código'
@@ -193,12 +348,17 @@ try {
         Assert-Igual $c.Entorno.Aperturas 2 'veces que se abrió Desktop'
         $leer = { param($n) [IO.File]::ReadAllText([IO.Path]::Combine($c.Salida, $n)) }
         $resultado = & $leer 'resultado.md'
-        Assert-Contiene ($resultado -split "`n")[0] 'contenido de conversaciones' 'primera línea'
+        Assert-Igual $resultado.Contains('Falta el principio') $false 'logs enteros'
+        Assert-Contiene ($resultado -split "`n")[0] 'también las de otras sesiones' 'primera línea'
         Assert-Contiene $resultado '19.0.0-simulado' 'versión'
         foreach ($k in $Comprobaciones) { Assert-Contiene $resultado "| $($k[0]) |" 'comprobación' }
         Assert-Igual $resultado.Contains('se interrumpió') $false 'completa'
         Assert-Igual ((& $leer 'desktop-main.log') -split "`n").Count 4 'líneas de Desktop'
         Assert-Igual ((& $leer 'desktop-custom3p.txt').Trim() -split "\r?\n").Count 2 'líneas custom-3p'
+        foreach ($n in 'desktop-main.log', 'desktop-custom3p.txt') {
+            Assert-Contiene (& $leer $n) 'inferenceGatewayApiKey: [oculto]' $n
+            Assert-Igual (& $leer $n).Contains('clave-de-mentira') $false "$n`: clave"
+        }
         Assert-Igual (& $leer 'proxy.log').Contains('anterior a la medición') $false 'log anterior'
         Assert-Contiene (& $leer 'proxy-resumen.txt') 'Pedidos: 1' 'resumen'
         Assert-Contiene (& $leer 'status-antes.txt') 'Activo: trabajo' 'estado antes'
@@ -236,7 +396,7 @@ try {
         $c.Entorno.CambiarSimulado = $c.Entorno.Cambiar
         $c.Entorno.Cambiar = {
             param($e, $perfil)
-            $r = Invoke-Programa ([IO.Path]::Combine($env:SystemRoot, 'System32\cmd.exe')) @('/c', 'echo', $perfil)
+            $r = Invoke-Programa ([IO.Path]::Combine($env:SystemRoot, 'System32\cmd.exe')) @('/c', 'echo', $perfil) 'El selector' 30 $e
             $null = & $e.CambiarSimulado $e $r.Texto
             return $r
         }
@@ -269,7 +429,7 @@ try {
             catch { Assert-Contiene "$_" 'falla de prueba' $modo }
             Assert-Igual $codigo 1 "$modo`: código"
             Assert-Contiene (Get-Mostrado $corrida) 'No se pudo volver al perfil trabajo' $modo
-            Assert-Contiene (Get-Mostrado $corrida) "& `"$($c.Entorno.Selector)`" --switch trabajo" $modo
+            Assert-Contiene (Get-Mostrado $corrida) "& '$($c.Entorno.Selector)' --switch 'trabajo'" $modo
             Assert-Igual (Get-Salidas $c) ($siete -join ' ') "$modo`: archivos"
         }
     }
@@ -279,30 +439,33 @@ try {
         $previo = '{"model":"m","ñ":1,"s'
         $lineas = @(
             '[2026-12-29 10:00:00.000] [INF] Kiro metering: 0.2 credits'
-            '[2026-12-29 10:00:01.000] [REQ] [aaaa0001:000001] m POST /v1/messages beta="a-1,b-2" origin="app://localhost" host="localhost:8080" ua="Claude/19 (\"x\" \x7c ñ)" | @size:40@' + $previo + 'tream":true}'
-            '[2026-12-29 10:00:01.500] [RES] [aaaa0001:000001] 200 /v1/messages (1s)'
+            '[2026-12-29 10:00:01.000] [REQ] ["aaaa0001":000001] "m POST /v1 ua=\"falso\"" POST /v1/messages beta="a-1,b-2" origin="app://localhost" host="localhost:8080" ua="Claude/19 (\"x\" \x7c ñ)" | @size:40@' + $previo + 'tream":true}'
+            '[2026-12-29 10:00:01.500] [RES] ["aaaa0001":000001] 200 /v1/messages (1s)'
             # The shared part ends inside the name of the field.
-            '[2026-12-29 10:00:02.000] [REQ] [aaaa0001:000002] m POST /v1/messages beta="a-1,b-2" host="127.0.0.1:8080" ua="Claude/19 (\"x\" \x7c ñ)" | @size:60@@delta prev=000001 shared=' + $Utf8.GetByteCount($previo) + ' tail=20@afeguards":{},"t":[]}'
+            '[2026-12-29 10:00:02.000] [REQ] ["aaaa0001":000002] "m" POST /v1/messages beta="a-1,b-2" host="127.0.0.1:8080" ua="Claude/19 (\"x\" \x7c ñ)" | @size:60@@delta prev=000001 shared=' + $Utf8.GetByteCount($previo) + ' tail=20@afeguards":{},"t":[]}'
             # The field is only in the shared part.
-            '[2026-12-29 10:00:03.000] [REQ] [aaaa0001:000003] m POST /v1/messages beta="c-3"… (cut) host="localhost:8080" | @size:60@@delta prev=000002 shared=38 tail=2@1]}'
-            '[2026-12-29 10:00:04.000] [REQ] [bbbb0002:000009] m POST /v1/messages | @size:60@@delta prev=000008 shared=300 tail=2@x}'
-            '[2026-12-29 10:00:05.000] [REQ] [000010] m POST /v1/messages/count_tokens ua="curl" | @size:60@{"messages":"dice \"safeguards\" y beta=\"no\""'
+            '[2026-12-29 10:00:03.000] [REQ] ["aaaa0001":000003] "m" POST /v1/messages beta="c-3"… (cut) host="localhost:8080" | @size:60@@delta prev=000002 shared=41 tail=3@1]}'
+            '[2026-12-29 10:00:04.000] [REQ] [bbbb0002:000009] m POST /v1/messages | @size:60@@delta prev=000008 shared=300 tail=20@,"safeguards":{}}'
+            '[2026-12-29 10:00:05.000] [REQ] [000010] m POST /v1/messages/count_tokens ua="curl" | @size:60@{"messages":"dice \"safeguards\" y beta=\"no\"",'
             '  "safeguards": {}}'
             '[2026-12-29 10:00:06.000] [ERR] Requests to the host "malo.example" are not allowed; use localhost or 127.0.0.1 ("GET /health")'
             '[2026-12-29 10:00:07.000] [ERR] Requests from the origin "https://malo.example" are not allowed ("POST /v1/messages")'
             '[2026-12-29 10:00:08.000] [ERR] Otro error'
+            # A parameter of a tool.
+            '[2026-12-29 10:00:09.000] [REQ] [000011] "m" POST /v1/messages | @size:60@{"tools":[{"properties":{"safeguards":{}}}]}'
         )
         Write-Prueba $ruta (($lineas -join "`n") + "`n")
         $esperado = @(
             'El log es de todos los proxies de esta máquina: el valor de ua= dice qué programa hizo cada pedido.', ''
-            'Pedidos: 5', '  4  /v1/messages', '  1  /v1/messages/count_tokens', ''
+            'Pedidos: 6', '  5  /v1/messages', '  1  /v1/messages/count_tokens', ''
             'Valores de beta=: 2', '  2  "a-1,b-2"', '  1  "c-3"… (cut)', ''
             'Valores de origin=: 1', '  1  "app://localhost"', ''
             'Valores de host=: 2', '  2  "localhost:8080"', '  1  "127.0.0.1:8080"', ''
             'Valores de ua=: 2', '  2  "Claude/19 (\"x\" \x7c ñ)"', '  1  "curl"', ''
             'Valores recortados por el proxy: 1. Los marca (cut).', ''
             'Pedidos rechazados por guardLocal: 2', "  $($lineas[8])", "  $($lineas[9])", ''
-            'Pedidos con "safeguards" en el cuerpo: 3'
+            'Pedidos con el campo "safeguards": 3', '  1  "Claude/19 (\"x\" \x7c ñ)"', '  1  "curl"', '  1  sin ua='
+            'Pedidos que nombran "safeguards" y no se pudieron leer enteros: 1. Hay que mirarlos en proxy.log.'
             'Pedidos que siguen a uno anterior a la medición: 1. De ellos se revisó solo la parte nueva.', ''
         ) -join "`n"
         Assert-Igual (Get-ResumenProxy $ruta) $esperado 'resumen'
@@ -359,9 +522,10 @@ try {
         Assert-Igual (@($Comprobaciones | ForEach-Object { "$($_[0]) $($_[1])" }) -join "`n") ($filas -join "`n") 'lista'
     }
 
-    Test-Caso 'el script no cierra procesos ni toca el registro' {
+    Test-Caso 'el script no cierra procesos, no borra y no toca el registro' {
         $texto = [IO.File]::ReadAllText($script)
-        foreach ($no in 'Stop-Process', 'taskkill', '.Kill(', 'CloseMainWindow', 'HKCU:', 'HKLM:', 'Microsoft.Win32') {
+        foreach ($no in 'Stop-Process', 'taskkill', '.Kill(', 'CloseMainWindow', 'HKCU:', 'HKLM:', 'Microsoft.Win32',
+            'Remove-Item', 'Delete(', 'Stop-Service', 'Start-Process', 'Invoke-Expression') {
             Assert-Igual $texto.Contains($no) $false $no
         }
     }
@@ -369,7 +533,7 @@ try {
     Test-Caso '-Simulado corre de punta a punta desde la línea de comandos' {
         $salida = [IO.Path]::Combine($raiz, 'consola')
         $carpetas.Add($salida)
-        $r = Invoke-Programa ([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) @('-NoProfile', '-File', $script, '-Simulado', '-Salida', $salida)
+        $r = Invoke-Programa ([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) @('-NoProfile', '-File', $script, '-Simulado', '-Salida', $salida) 'La simulación' 120
         Assert-Igual $r.Codigo 0 "código`n$($r.Texto)"
         Assert-Igual (Get-Salidas @{ Salida = $salida }) ($siete -join ' ') 'archivos'
     }

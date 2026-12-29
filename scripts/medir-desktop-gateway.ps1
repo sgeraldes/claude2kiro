@@ -58,6 +58,7 @@ $Comprobaciones = @(
     @('ajustes', 'Recorrer Ajustes y anotar qué secciones faltan respecto del perfil normal'),
     @('uso', 'Ver si muestra consumo o créditos')
 )
+$AvisoPrivado = 'Esta carpeta tiene conversaciones completas, también las de otras sesiones que usaron el proxy de Kiro mientras duró la medición, con lo que esas sesiones leyeron de archivos y comandos. Queda en esta máquina: no la subas ni la compartas.'
 # The proxy declares this when its log has the headers of each request.
 $Capacidad = 'request-log-headers'
 $Respuestas = @{ s = 'funciona'; n = 'no funciona'; p = 'parcial'; x = 'no se pudo probar' }
@@ -72,7 +73,24 @@ $Utf8 = [Text.UTF8Encoding]::new($false)
 # scriptblocks, which get the environment as their first argument; the tests and
 # -Simulado replace them.
 
-function Invoke-Programa([string]$Ruta, [string[]]$Argumentos) {
+# Waits in short steps, so that Ctrl+C works, and shows how long is left.
+function Wait-Programa($Proceso, [string]$Que, [int]$Plazo) {
+    $reloj = [Diagnostics.Stopwatch]::StartNew()
+    $aviso = [math]::Min(5, $Plazo / 2)
+    while (-not $Proceso.WaitForExit(200)) {
+        $van = $reloj.Elapsed.TotalSeconds
+        if ($van -ge $Plazo) { return $false }
+        if ($van -ge $aviso) {
+            Write-Host "$Que todavía no contestó. Se deja de esperar en $([int][math]::Ceiling($Plazo - $van)) s."
+            $aviso += 5
+        }
+    }
+    return $true
+}
+
+# Past $Plazo seconds it stops waiting and says so in Vencido: it never kills
+# what it started. With $Entorno, the process is kept in EnCurso until it ends.
+function Invoke-Programa([string]$Ruta, [string[]]$Argumentos, [string]$Que, [int]$Plazo, $Entorno = $null) {
     $inicio = [Diagnostics.ProcessStartInfo]::new($Ruta)
     foreach ($a in $Argumentos) { $inicio.ArgumentList.Add($a) }
     $inicio.UseShellExecute = $false
@@ -81,11 +99,21 @@ function Invoke-Programa([string]$Ruta, [string[]]$Argumentos) {
     $inicio.StandardOutputEncoding = $Utf8
     $inicio.StandardErrorEncoding = $Utf8
     $proceso = [Diagnostics.Process]::Start($inicio)
-    $normal = $proceso.StandardOutput.ReadToEndAsync()
-    $errores = $proceso.StandardError.ReadToEndAsync()
-    $proceso.WaitForExit()
-    $texto = $normal.GetAwaiter().GetResult() + $errores.GetAwaiter().GetResult()
-    return @{ Codigo = $proceso.ExitCode; Texto = $texto.Trim() }
+    if ($Entorno) { $Entorno.EnCurso = $proceso }
+    $lecturas = [Threading.Tasks.Task[]]@($proceso.StandardOutput.ReadToEndAsync(), $proceso.StandardError.ReadToEndAsync())
+    if (-not (Wait-Programa $proceso $Que $Plazo)) {
+        return @{ Codigo = -1; Vencido = $true; Texto = "$Que no contestó en $Plazo s. Este script no lo detuvo, así que puede seguir corriendo." }
+    }
+    if ($Entorno) { $Entorno.EnCurso = $null }
+    # Something it started can still hold its output open.
+    if (-not [Threading.Tasks.Task]::WaitAll($lecturas, 5000)) {
+        return @{ Codigo = $proceso.ExitCode; Vencido = $false; Texto = "$Que terminó, pero no se pudo leer su salida." }
+    }
+    return @{ Codigo = $proceso.ExitCode; Vencido = $false; Texto = ($lecturas[0].Result + $lecturas[1].Result).Trim() }
+}
+
+function ConvertTo-Literal([string]$Texto) {
+    return "'" + $Texto.Replace("'", "''") + "'"
 }
 
 function Get-VersionDeRuta([string]$Ruta) {
@@ -93,30 +121,43 @@ function Get-VersionDeRuta([string]$Ruta) {
     return ''
 }
 
-# Claude Code is also a claude.exe: only the path tells them apart.
-function Get-ProcesoDesktop {
+# Claude Code is also a claude.exe: only the path tells them apart. A path that
+# cannot be read comes back empty.
+function Get-RutasClaude {
     foreach ($p in [Diagnostics.Process]::GetProcessesByName('claude')) {
-        $ruta = $p.Path
-        if ($ruta -match '\\WindowsApps\\Claude_') { $ruta }
+        $ruta = "$($p.Path)"
+        if (-not $ruta) {
+            try { if ($p.HasExited) { continue } }
+            catch { $ruta = '' } # Windows refuses to say for a protected one: it is there
+        }
+        $ruta
     }
 }
 
-function Get-RutaProxy {
-    if ($env:CLAUDE2KIRO_EXE) { return $env:CLAUDE2KIRO_EXE }
-    $ruta = [IO.Path]::Combine($env:USERPROFILE, '.local\bin\claude2kiro-proxy.exe')
+function Select-Desktop([string[]]$Rutas) {
+    foreach ($ruta in $Rutas) { if ($ruta -match '\\WindowsApps\\Claude_') { $ruta } }
+}
+
+# The binary the selector would start, by the rules of elegirEjecutableProxy in
+# its src/sistema.c: CLAUDE2KIRO_EXE if it is a file, the local folder, and the
+# absolute folders of the PATH, which can be quoted. Without one, the path where
+# it should be.
+function Get-RutaProxy([string]$Variable, [string]$Local, [string]$Path) {
+    if ($Variable -and [IO.File]::Exists($Variable)) { return $Variable }
+    $ruta = "$Local\claude2kiro-proxy.exe"
     if ([IO.File]::Exists($ruta)) { return $ruta }
-    foreach ($carpeta in $env:PATH -split ';') {
-        if ($carpeta -and [IO.Path]::IsPathRooted($carpeta)) {
-            $otra = [IO.Path]::Combine($carpeta, 'claude2kiro-proxy.exe')
-            if ([IO.File]::Exists($otra)) { return $otra }
-        }
+    foreach ($carpeta in $Path -split ';') {
+        if ($carpeta -match '^"(.*)"$') { $carpeta = $Matches[1] }
+        if ($carpeta -notmatch '^([A-Za-z]:\\|\\\\)') { continue }
+        $otra = $carpeta.TrimEnd('\') + '\claude2kiro-proxy.exe'
+        if ([IO.File]::Exists($otra)) { return $otra }
     }
     return $ruta
 }
 
 # What the installed binary says of itself. It starts no server.
 function Get-InfoProxy([string]$Ruta) {
-    $texto = (Invoke-Programa $Ruta @('doctor', '--json', '--offline')).Texto
+    $texto = (Invoke-Programa $Ruta @('doctor', '--json', '--offline') 'El proxy instalado' 30).Texto
     $version = if ($texto -match '"version":\s*"([^"]+)"') { $Matches[1] } else { '' }
     return @{ Version = $version; Registra = $texto -match ('"capabilities":\s*\[[^\]]*"' + $Capacidad + '"') }
 }
@@ -149,13 +190,16 @@ function New-EntornoReal {
     return @{
         VersionPowerShell = $PSVersionTable.PSVersion
         Selector          = [IO.Path]::Combine($env:USERPROFILE, '.local\bin\claude-perfil.exe')
-        Proxy             = Get-RutaProxy
+        Proxy             = Get-RutaProxy "$env:CLAUDE2KIRO_EXE" ([IO.Path]::Combine($env:USERPROFILE, '.local\bin')) $env:PATH
         LogDesktop        = [IO.Path]::Combine($env:LOCALAPPDATA, 'Claude-3p\logs\main.log')
         LogsProxy         = [IO.Path]::Combine($env:USERPROFILE, '.claude2kiro\logs')
-        Estado            = { param($e) Invoke-Programa $e.Selector @('--status') }
-        Cambiar           = { param($e, $perfil) Invoke-Programa $e.Selector @('--switch', $perfil) }
-        Contar            = { param($e) @(Get-ProcesoDesktop).Count }
-        Abrir             = { param($e) $null = [Diagnostics.Process]::Start('explorer.exe', 'shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude') }
+        EnCurso           = $null
+        PlazoCambiar      = 180
+        Estado            = { param($e) Invoke-Programa $e.Selector @('--status') 'El selector' 30 }
+        Cambiar           = { param($e, $perfil) Invoke-Programa $e.Selector @('--switch', $perfil) 'El selector' $e.PlazoCambiar $e }
+        Contar            = { param($e) @(Select-Desktop @(Get-RutasClaude)).Count }
+        SinRuta           = { param($e) @(foreach ($ruta in @(Get-RutasClaude)) { if (-not $ruta) { 1 } }).Count }
+        Abrir             = { param($e) $null = [Diagnostics.Process]::Start([IO.Path]::Combine($env:SystemRoot, 'explorer.exe'), 'shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude') }
         Leer              = { param($e, $pregunta) Read-Host $pregunta }
         Esperar           = { param($e) [Threading.Thread]::Sleep(1000) }
         Abandona          = {
@@ -173,7 +217,7 @@ function New-EntornoReal {
         CtrlCComoTecla    = { param($e, $si) if (-not [Console]::IsInputRedirected) { [Console]::TreatControlCAsInput = $si } }
         VersionDesktop    = {
             param($e)
-            foreach ($ruta in @(Get-ProcesoDesktop)) { return Get-VersionDeRuta $ruta }
+            foreach ($ruta in @(Select-Desktop @(Get-RutasClaude))) { return Get-VersionDeRuta $ruta }
             return ''
         }
         InfoProxy         = { param($e) Get-InfoProxy $e.Proxy }
@@ -209,6 +253,9 @@ function New-EntornoSimulado([string]$Carpeta) {
         LogDelDia         = $delDia
         Activo            = 'trabajo'
         Abiertos          = 2
+        Ilegibles         = 0
+        EnCurso           = $null
+        PlazoCambiar      = 180
         Politica          = 'ninguna'
         Token             = 'si'
         Registra          = $true
@@ -240,6 +287,7 @@ function New-EntornoSimulado([string]$Carpeta) {
             return @{ Codigo = 0; Texto = "Perfil activo: $perfil" }
         }
         Contar            = { param($e) $e.Abiertos }
+        SinRuta           = { param($e) $e.Ilegibles }
         Abrir             = {
             param($e)
             $e.Aperturas++
@@ -247,13 +295,13 @@ function New-EntornoSimulado([string]$Carpeta) {
             if ($e.Activo -notlike 'kiro*') { return }
             Add-Texto $e.LogDesktop (@(
                     '2026-01-01 00:00:01 [info] [managedConfig] configuration at launch'
-                    '2026-01-01 00:00:01 [info] [custom-3p] 3P mode active'
+                    '2026-01-01 00:00:01 [info] [custom-3p] 3P mode active, inferenceGatewayApiKey: "clave-de-mentira"'
                     '2026-01-01 00:00:02 [info] ventana lista'
                     ''
                 ) -join "`n")
             Add-Texto $e.LogDelDia (@(
-                    '[2026-01-01 00:00:03.000] [REQ] [aaaa0001:000001] claude-sonnet-4-5 POST /v1/messages beta="per-turn-control-2026-07-01" origin="app://localhost" host="localhost:8080" ua="Claude/19 simulado" | @size:80@{"model":"claude-sonnet-4-5","safeguards":{"a":1},"messages":[]}'
-                    '[2026-01-01 00:00:03.500] [RES] [aaaa0001:000001] 200 /v1/messages (500ms)'
+                    '[2026-01-01 00:00:03.000] [REQ] ["aaaa0001":000001] "claude-sonnet-4-5" POST /v1/messages beta="per-turn-control-2026-07-01" origin="app://localhost" host="localhost:8080" ua="Claude/19 simulado" | @size:80@{"model":"claude-sonnet-4-5","safeguards":{"a":1},"messages":[]}'
+                    '[2026-01-01 00:00:03.500] [RES] ["aaaa0001":000001] 200 /v1/messages (500ms)'
                     '[2026-01-01 00:00:04.000] [ERR] Requests from the origin "https://ejemplo.invalid" are not allowed ("POST /v1/messages")'
                     ''
                 ) -join "`n")
@@ -286,38 +334,48 @@ function ConvertFrom-Estado([string]$Texto) {
         elseif ($linea -match '^perfil (\S+) tipo=(\S+) etiqueta=".*" (.*)$') {
             $id, $tipo, $campos = $Matches[1], $Matches[2], $Matches[3]
             $puerto = if ($campos -match '\bpuerto=(\d+)') { [int]$Matches[1] } else { 0 }
-            $estado.Perfiles[$id] = @{ Tipo = $tipo; Token = $campos.Contains('token=si'); Puerto = $puerto }
+            $estado.Perfiles[$id] = @{ Tipo = $tipo; Token = $campos -match '(?:^| )token=si(?: |$)'; Puerto = $puerto }
         }
     }
     return $estado
 }
 
-# Builds next to the installed binary and swaps them by renaming, which works
-# while another session runs the old one.
+# Builds main next to the installed binary and swaps them by renaming, which
+# works while another session runs the old one. If the second rename fails, the
+# last one puts the old binary back.
 function Get-ComandoInstalar([string]$Ruta) {
-    $viejo = "$Ruta.anterior-$([datetime]::Now.ToString('yyyyMMdd-HHmmss'))"
-    return "go build -ldflags `"-X github.com/sgeraldes/claude2kiro/internal/tui/menu.Version=`$((git describe --tags).TrimStart('v'))`" -o '$Ruta.nuevo' . && Move-Item '$Ruta' '$viejo' && Move-Item '$Ruta.nuevo' '$Ruta'"
+    $final = ConvertTo-Literal $Ruta
+    $nuevo = ConvertTo-Literal "$Ruta.nuevo"
+    $viejo = ConvertTo-Literal "$Ruta.anterior-$([datetime]::Now.ToString('yyyyMMdd-HHmmss'))"
+    $poner = "Move-Item -LiteralPath $nuevo -Destination $final"
+    if ([IO.File]::Exists($Ruta)) {
+        $poner = "& { Move-Item -LiteralPath $final -Destination $viejo && $poner || Move-Item -LiteralPath $viejo -Destination $final }"
+    }
+    return "git fetch --tags && git switch main && git pull --ff-only && go build -ldflags `"-X github.com/sgeraldes/claude2kiro/internal/tui/menu.Version=`$((git describe --tags --always).TrimStart('v'))`" -o $nuevo . && $poner"
+}
+
+function Get-ComandoVuelta($Entorno, [string]$Perfil) {
+    return "& $(ConvertTo-Literal $Entorno.Selector) --switch $(ConvertTo-Literal $Perfil)"
 }
 
 # Step 1. It changes nothing; Problemas is empty when the measurement can start.
 function Test-Preparacion($Entorno, [string]$PerfilKiro, [string]$PerfilVuelta, [string]$Salida) {
     $problemas = [Collections.Generic.List[string]]::new()
-    $r = @{ Problemas = $problemas; Texto = ''; Activo = ''; PerfilVuelta = $PerfilVuelta }
+    $r = @{ Problemas = $problemas; Texto = ''; Activo = ''; PerfilVuelta = $PerfilVuelta; VersionProxy = '' }
+    $instalar = 'En la carpeta del repositorio claude2kiro, sin cambios pendientes, corré:'
     if ($Entorno.VersionPowerShell.Major -lt 7) {
         $problemas.Add("Esta consola es PowerShell $($Entorno.VersionPowerShell) y hace falta la 7. Abrí una con el comando pwsh y corré el script ahí.")
         return $r
     }
     if (-not [IO.File]::Exists($Entorno.Proxy)) {
-        $problemas.Add("No está el proxy en $($Entorno.Proxy). Instalalo con install.ps1, en la raíz del repositorio de claude2kiro.")
+        $problemas.Add("No se encontró claude2kiro-proxy.exe. Se buscó donde lo busca el selector: la variable CLAUDE2KIRO_EXE, la carpeta de $($Entorno.Proxy) y el PATH. $instalar`n$(Get-ComandoInstalar $Entorno.Proxy)")
     }
     else {
         $info = & $Entorno.InfoProxy $Entorno
+        $r.VersionProxy = $info.Version
         if (-not $info.Registra) {
             $version = if ($info.Version) { "versión $($info.Version)" } else { 'no se pudo leer su versión' }
-            $problemas.Add(@(
-                    "El proxy instalado no registra las cabeceras de los pedidos ($version, en $($Entorno.Proxy)). Hay que instalar el de main. En la carpeta del repositorio claude2kiro, con main al día, corré:"
-                    Get-ComandoInstalar $Entorno.Proxy
-                ) -join "`n")
+            $problemas.Add("El proxy que usaría el selector no registra las cabeceras de los pedidos. Se revisó $($Entorno.Proxy) ($version). Hay que instalar el de main. $instalar`n$(Get-ComandoInstalar $Entorno.Proxy)")
         }
     }
     if ([IO.File]::Exists($Salida) -or ([IO.Directory]::Exists($Salida) -and [IO.Directory]::GetFiles($Salida).Count)) {
@@ -351,6 +409,7 @@ function Test-Preparacion($Entorno, [string]$PerfilKiro, [string]$PerfilVuelta, 
     # The selector uses a proxy that already answers on the profile's port.
     if ($estado.Perfiles.ContainsKey($PerfilKiro) -and $estado.Perfiles[$PerfilKiro].Puerto) {
         $puerto = $estado.Perfiles[$PerfilKiro].Puerto
+        Write-Host "Revisando el puerto $puerto. Puede demorar hasta 8 s."
         if ((& $Entorno.ProxyDelPuerto $Entorno $puerto) -eq 'no registra') {
             $problemas.Add("En el puerto $puerto ya hay un proxy que no registra las cabeceras de los pedidos, u otro programa, y el selector usaría ese. Lo tiene que detener quien lo inició: este script no detiene procesos. Después volvé a correrlo.")
         }
@@ -373,6 +432,10 @@ function Wait-DesktopCerrado($Entorno, [switch]$SePuedeAbandonar) {
         $quedan = [int](& $Entorno.Contar $Entorno)
         if ($quedan -eq 0) {
             if ($antes -ge 0) { Write-Host 'Claude Desktop está cerrado.' }
+            $sinRuta = [int](& $Entorno.SinRuta $Entorno)
+            if ($sinRuta) {
+                Write-Host "No se pudo leer la ruta de $sinRuta procesos claude, así que alguno puede ser Claude Desktop. El selector los cuenta como abiertos y no cambia de perfil." -ForegroundColor Yellow
+            }
             return $true
         }
         if ($antes -lt 0) {
@@ -389,6 +452,27 @@ function Wait-DesktopCerrado($Entorno, [switch]$SePuedeAbandonar) {
     }
 }
 
+# Waits for a --switch that Ctrl+C left running. $false: it did not end.
+function Wait-EnCurso($Entorno) {
+    if (-not $Entorno.EnCurso) { return $true }
+    Write-Host 'El selector sigue cambiando el perfil. Hay que esperar a que termine.'
+    if (-not (Wait-Programa $Entorno.EnCurso 'El selector' $Entorno.PlazoCambiar)) { return $false }
+    $Entorno.EnCurso = $null
+    return $true
+}
+
+# A --switch that did not end can still change things, so another one is not
+# started on top of it.
+function Show-CambioSinTerminar($Entorno, [string]$Perfil) {
+    Write-Host ''
+    Write-Host 'El selector no terminó de cambiar el perfil y este script no lo detuvo.' -ForegroundColor Red
+    Write-Host 'El perfil activo puede ser el de antes o el nuevo, o estar a medio cambiar. No abras Claude Desktop todavía.' -ForegroundColor Red
+    Write-Host 'Cuando el selector termine, este comando dice en qué quedó:' -ForegroundColor Red
+    Write-Host "& $(ConvertTo-Literal $Entorno.Selector) --status" -ForegroundColor Red
+    Write-Host "Si el perfil activo no es $Perfil, este vuelve a él:" -ForegroundColor Red
+    Write-Host (Get-ComandoVuelta $Entorno $Perfil) -ForegroundColor Red
+}
+
 # Step 8. It never throws: its caller is a finally block.
 function Restore-Perfil($Entorno, [string]$Perfil) {
     $motivo = ''
@@ -397,6 +481,10 @@ function Restore-Perfil($Entorno, [string]$Perfil) {
         if (Wait-DesktopCerrado $Entorno -SePuedeAbandonar) {
             Write-Host "Volviendo al perfil $Perfil."
             $r = & $Entorno.Cambiar $Entorno $Perfil
+            if ($r['Vencido']) {
+                Show-CambioSinTerminar $Entorno $Perfil
+                return $false
+            }
             if ($r.Codigo -ne 0) { $motivo = "El selector terminó con código $($r.Codigo): $($r.Texto)" }
         }
         else { $motivo = 'Se dejó de esperar a que Claude Desktop se cierre.' }
@@ -410,7 +498,7 @@ function Restore-Perfil($Entorno, [string]$Perfil) {
         Write-Host ''
         Write-Host "No se pudo volver al perfil $Perfil. $motivo" -ForegroundColor Red
         Write-Host 'Cerrá Claude Desktop con Quit y corré este comando:' -ForegroundColor Red
-        Write-Host "& `"$($Entorno.Selector)`" --switch $Perfil" -ForegroundColor Red
+        Write-Host (Get-ComandoVuelta $Entorno $Perfil) -ForegroundColor Red
         return $false
     }
     try { & $Entorno.Abrir $Entorno }
@@ -487,23 +575,38 @@ function Get-Posicion($Entorno) {
     }
 }
 
+# A piece of a log is a file and where to start. Completo is $false when what
+# came before it is known to be lost.
+function New-Tramo([string]$Ruta, [long]$Desde) {
+    return @{ Ruta = $Ruta; Desde = $Desde; Completo = $true }
+}
+
+function Test-Completo($Tramos, [long]$Desde) {
+    if (-not @($Tramos).Count) { return $Desde -eq 0 }
+    foreach ($t in $Tramos) { if (-not $t.Completo) { return $false } }
+    return $true
+}
+
 # The pieces of Desktop's log since $Posicion. If main.log is no longer the
-# same file, the beginning is in a sibling it was renamed to.
+# same file, the beginning is in a sibling it was renamed to, unless Desktop has
+# already overwritten it.
 function Get-TramosDesktop($Entorno, $Posicion) {
     $ruta = $Entorno.LogDesktop
     if (-not [IO.File]::Exists($ruta)) { return }
-    if ((Get-Largo $ruta) -ge $Posicion.Desktop -and (Get-Cabeza $ruta $Posicion.Desktop) -eq $Posicion.DesktopCabeza) {
-        return @{ Ruta = $ruta; Desde = $Posicion.Desktop }
-    }
+    $mismo = { param($r) (Get-Largo $r) -ge $Posicion.Desktop -and (Get-Cabeza $r $Posicion.Desktop) -eq $Posicion.DesktopCabeza }
+    if ($Posicion.Desktop -and (& $mismo $ruta)) { return New-Tramo $ruta $Posicion.Desktop }
     $hermanos = @(foreach ($otra in [IO.Directory]::GetFiles([IO.Path]::GetDirectoryName($ruta), 'main*.log')) {
             $info = [IO.FileInfo]::new($otra)
-            if ($otra -ne $ruta -and $info.LastWriteTime -ge $Posicion.Inicio) { $info }
+            if ($info.Name -match '^main(\.?(old|\d+))\.log$' -and $info.LastWriteTime -ge $Posicion.Inicio) { $info }
         })
-    foreach ($info in $hermanos | Sort-Object LastWriteTime) {
-        $mismo = $info.Length -ge $Posicion.Desktop -and (Get-Cabeza $info.FullName $Posicion.Desktop) -eq $Posicion.DesktopCabeza
-        @{ Ruta = $info.FullName; Desde = $(if ($mismo) { $Posicion.Desktop } else { [long]0 }) }
+    $tramos = @(
+        foreach ($info in $hermanos | Sort-Object LastWriteTime) { New-Tramo $info.FullName 0 }
+        New-Tramo $ruta 0
+    )
+    if ($Posicion.Desktop) {
+        if (& $mismo $tramos[0].Ruta) { $tramos[0].Desde = $Posicion.Desktop } else { $tramos[0].Completo = $false }
     }
-    @{ Ruta = $ruta; Desde = [long]0 }
+    return $tramos
 }
 
 # The pieces of the proxy's log since $Posicion, in order. The proxy renames the
@@ -528,9 +631,32 @@ function Get-TramosProxy($Entorno, $Posicion) {
     $desde = $Posicion.Proxy
     foreach ($orden in $ordenes) {
         $a = $archivos[$orden]
-        @{ Ruta = $a.Ruta; Desde = $(if ($a.Dia -eq $Posicion.Dia) { $desde } else { [long]0 }) }
+        $delDia = $a.Dia -eq $Posicion.Dia
+        $tramo = New-Tramo $a.Ruta $(if ($delDia) { $desde } else { 0 })
+        # The file of the starting day is gone.
+        $tramo.Completo = $delDia -or $desde -eq 0
+        $tramo
         $desde = [long]0
     }
+}
+
+# Opens a piece at its start. A file shorter than that is another one.
+function Open-Tramo($Tramo) {
+    $entrada = Open-Compartido $Tramo.Ruta
+    if ($Tramo.Ruta -like '*.gz') {
+        $entrada = [IO.Compression.GZipStream]::new($entrada, [IO.Compression.CompressionMode]::Decompress)
+        $tacho = [byte[]]::new(65536)
+        $faltan = $Tramo.Desde
+        while ($faltan -gt 0) {
+            $n = $entrada.Read($tacho, 0, [int][math]::Min($faltan, $tacho.Length))
+            if ($n -le 0) { break }
+            $faltan -= $n
+        }
+        if ($faltan) { $Tramo.Completo = $false }
+    }
+    elseif ($entrada.Length -ge $Tramo.Desde) { $entrada.Position = $Tramo.Desde }
+    else { $Tramo.Completo = $false }
+    return $entrada
 }
 
 # Copies the pieces, one after the other, into one file.
@@ -538,25 +664,43 @@ function Copy-Tramos($Tramos, [string]$Destino) {
     $salidaCopia = [IO.File]::Create($Destino)
     try {
         foreach ($t in $Tramos) {
-            $entrada = Open-Compartido $t.Ruta
-            try {
-                if ($t.Ruta -like '*.gz') {
-                    $entrada = [IO.Compression.GZipStream]::new($entrada, [IO.Compression.CompressionMode]::Decompress)
-                    $tacho = [byte[]]::new(65536)
-                    $faltan = $t.Desde
-                    while ($faltan -gt 0) {
-                        $n = $entrada.Read($tacho, 0, [int][math]::Min($faltan, $tacho.Length))
-                        if ($n -le 0) { break }
-                        $faltan -= $n
-                    }
-                }
-                elseif ($entrada.Length -ge $t.Desde) { $entrada.Position = $t.Desde }
-                $entrada.CopyTo($salidaCopia)
-            }
-            finally { $entrada.Dispose() }
+            $entrada = Open-Tramo $t
+            try { $entrada.CopyTo($salidaCopia) } finally { $entrada.Dispose() }
         }
     }
     finally { $salidaCopia.Dispose() }
+}
+
+# Desktop's log can have the configuration it started with, and that has the key
+# of the gateway. The rules hide too much rather than too little: the value of any
+# field whose name ends like a credential's, on its line or on the next one, and
+# whatever has the shape of a token.
+function Hide-Claves([string]$Texto) {
+    $o = '[oculto]'
+    $nombre = '(?<![\w.-])[\w.-]*(?:key|token|secret|password|passwd|authorization|credential|cookie)s?'
+    $valor = @(
+        '"(?:[^"\\\r\n]|\\.)*"', # JSON
+        '\\+"(?:[^"\\\r\n]|\\[^"\r\n])*\\+"', # JSON inside a string
+        '''(?:[^''\\\r\n]|\\.)*''',
+        '\\*["''][^\r\n]*', # a string that was cut
+        '\[[^\]]*\]',
+        '(?:bearer|basic)\s+[^\s,;"'']+',
+        '[^\s,;{}\[\]()"'']+'
+    ) -join '|'
+    $t = [regex]::Replace($Texto, "(?i)($nombre\\*[`"']?\s*[:=]\s*)(?!(?:true|false|null|undefined)\b)(?:$valor)", "`$1$o")
+    $t = [regex]::Replace($t, '(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{12,}', "`$1 $o")
+    $t = [regex]::Replace($t, '\b(?:sk-|gh[pousr]_|github_pat_|xox[a-z]-|ao[ar]A|eyJ|AKIA|ASIA)[A-Za-z0-9._~+/=:-]{8,}', $o)
+    return [regex]::Replace($t, '(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{40,}', $o)
+}
+
+# As Copy-Tramos, without the credentials: they are never on the disk.
+function Copy-TramosDesktop($Tramos, [string]$Destino) {
+    $texto = [Text.StringBuilder]::new()
+    foreach ($t in $Tramos) {
+        $lector = [IO.StreamReader]::new((Open-Tramo $t), $Utf8)
+        try { $null = $texto.Append($lector.ReadToEnd()) } finally { $lector.Dispose() }
+    }
+    [IO.File]::WriteAllText($Destino, (Hide-Claves $texto.ToString()), $Utf8)
 }
 
 # ---------------------------------------------------------------------------
@@ -580,12 +724,18 @@ function Add-Entrada($Cuenta, [string]$Entrada) {
         $Cuenta.Rechazos.Add($cabecera)
         return
     }
-    if ($cabecera -notmatch '\A\[[^\]]+\] \[REQ\] (?:\[(?:([^:\]]+):)?([^\]]+)\] )?\S* \S+ (/\S*)') { return }
+    # The session and the model are quoted, except in the log of an older proxy.
+    # The headers are looked for only after the path: the client chose the rest.
+    $citado = '"(?:[^"\\]|\\.)*"(?:… \(cut\))?'
+    if ($cabecera -notmatch "\A\[[^\]]+\] \[REQ\] (?:\[(?:($citado|[^`":\]]+):)?([^`":\]]+)\] )?(?:$citado|[^`" ]*) \S+ (/\S*)(.*)\z") { return }
     $sesion = if ($Matches.ContainsKey(1)) { $Matches[1] } else { '' }
     $id = if ($Matches.ContainsKey(2)) { $Matches[2] } else { '' }
+    $campos = $Matches[4]
+    $ua = 'sin ua='
     Add-Cuenta $Cuenta.Rutas $Matches[3]
-    foreach ($m in [regex]::Matches($cabecera, ' (beta|origin|host|ua)=("(?:[^"\\]|\\.)*"(?:… \(cut\))?)')) {
+    foreach ($m in [regex]::Matches($campos, " (beta|origin|host|ua)=($citado)")) {
         $valor = $m.Groups[2].Value
+        if ($m.Groups[1].Value -eq 'ua') { $ua = $valor }
         Add-Cuenta $Cuenta[$m.Groups[1].Value] $valor
         if ($valor.EndsWith('(cut)')) { $Cuenta.Cortados++ }
     }
@@ -606,16 +756,33 @@ function Add-Entrada($Cuenta, [string]$Entrada) {
         }
     }
     if ($sesion) { $Cuenta.Cuerpos[$sesion] = @{ Id = $id; Cuerpo = $cuerpo } }
-    # Inside a message the quotes are escaped, so a conversation about
-    # safeguards does not count.
-    if ($cuerpo.Contains('"safeguards"')) { $Cuenta.Safeguards++ }
+    # A tool can have a parameter with that name: only the field of the request
+    # counts. Inside a message the quotes are escaped.
+    if ($cuerpo.Contains('"safeguards"')) {
+        switch (Test-CampoSafeguards $cuerpo) {
+            'si' { Add-Cuenta $Cuenta.Safeguards $ua }
+            'no se sabe' { $Cuenta.SafeguardsDudosos++ }
+        }
+    }
+}
+
+function Test-CampoSafeguards([string]$Cuerpo) {
+    try { $json = [Text.Json.JsonDocument]::Parse($Cuerpo) }
+    catch { return 'no se sabe' } # only a part of the body is in the log
+    try {
+        if ($json.RootElement.ValueKind -eq 'Object') {
+            foreach ($campo in $json.RootElement.EnumerateObject()) { if ($campo.Name -ceq 'safeguards') { return 'si' } }
+        }
+        return 'no'
+    }
+    finally { $json.Dispose() }
 }
 
 function Get-ResumenProxy([string]$Ruta) {
     $cuenta = @{
         beta = @{}; origin = @{}; host = @{}; ua = @{}; Rutas = @{}; Cuerpos = @{}
         Rechazos = [Collections.Generic.List[string]]::new()
-        Safeguards = 0; SinBase = 0; Cortados = 0
+        Safeguards = @{}; SafeguardsDudosos = 0; SinBase = 0; Cortados = 0
     }
     $lector = [IO.StreamReader]::new((Open-Compartido $Ruta), $Latin1, $false)
     try {
@@ -659,7 +826,13 @@ function Get-ResumenProxy([string]$Ruta) {
     $lineas.Add("Pedidos rechazados por guardLocal: $($cuenta.Rechazos.Count)")
     foreach ($r in $cuenta.Rechazos) { $lineas.Add("  $r") }
     $lineas.Add('')
-    $lineas.Add("Pedidos con `"safeguards`" en el cuerpo: $($cuenta.Safeguards)")
+    $con = 0
+    foreach ($n in $cuenta.Safeguards.Values) { $con += $n }
+    $lineas.Add("Pedidos con el campo `"safeguards`": $con")
+    foreach ($ua in @($cuenta.Safeguards.Keys | Sort-Object)) { $lineas.Add("  $($cuenta.Safeguards[$ua])  $ua") }
+    if ($cuenta.SafeguardsDudosos) {
+        $lineas.Add("Pedidos que nombran `"safeguards`" y no se pudieron leer enteros: $($cuenta.SafeguardsDudosos). Hay que mirarlos en proxy.log.")
+    }
     if ($cuenta.SinBase) {
         $lineas.Add("Pedidos que siguen a uno anterior a la medición: $($cuenta.SinBase). De ellos se revisó solo la parte nueva.")
     }
@@ -676,12 +849,16 @@ function ConvertTo-Celda([string]$Texto) {
 function Get-Resultado($Medicion) {
     $sin = 'no se pudo leer'
     $l = [Collections.Generic.List[string]]::new()
-    $l.Add('Los archivos de esta carpeta tienen pedidos completos, con contenido de conversaciones. Quedan en esta máquina: no los subas ni los compartas.')
+    $l.Add($AvisoPrivado)
     $l.Add('')
     $l.Add('# Medición de Claude Desktop en modo gateway')
     $l.Add('')
     if (-not $Medicion.Completa) {
         $l.Add('La medición se interrumpió. La tabla tiene las comprobaciones que se llegaron a responder.')
+        $l.Add('')
+    }
+    foreach ($a in $Medicion.Avisos) {
+        $l.Add($a)
         $l.Add('')
     }
     $l.Add('| Dato | Valor |')
@@ -711,15 +888,24 @@ function Save-Medicion($Entorno, $Medicion, [string]$Salida) {
     [IO.File]::WriteAllText($ruta['status-antes.txt'], $Medicion.EstadoAntes + "`n", $Utf8)
     [IO.File]::WriteAllText($ruta['status-despues.txt'], $Medicion.EstadoDespues + "`n", $Utf8)
 
-    Copy-Tramos @(Get-TramosDesktop $Entorno $Medicion.Posicion) $ruta['desktop-main.log']
+    $tramos = @(Get-TramosDesktop $Entorno $Medicion.Posicion)
+    Copy-TramosDesktop $tramos $ruta['desktop-main.log']
+    if (-not (Test-Completo $tramos $Medicion.Posicion.Desktop)) {
+        $Medicion.Avisos.Add('Falta el principio de `desktop-main.log`: Claude Desktop reemplazó su log más de una vez durante la medición.')
+    }
     $propias = [Collections.Generic.List[string]]::new()
     foreach ($linea in [IO.File]::ReadLines($ruta['desktop-main.log'])) {
         if ($linea.Contains('[custom-3p]') -or $linea.Contains('[managedConfig]')) { $propias.Add($linea) }
     }
     [IO.File]::WriteAllLines($ruta['desktop-custom3p.txt'], $propias, $Utf8)
 
-    Copy-Tramos @(Get-TramosProxy $Entorno $Medicion.Posicion) $ruta['proxy.log']
+    $tramos = @(Get-TramosProxy $Entorno $Medicion.Posicion)
+    Copy-Tramos $tramos $ruta['proxy.log']
+    if (-not (Test-Completo $tramos $Medicion.Posicion.Proxy)) {
+        $Medicion.Avisos.Add('Falta el principio de `proxy.log`: el archivo en el que escribía el proxy al empezar ya no está.')
+    }
     [IO.File]::WriteAllText($ruta['proxy-resumen.txt'], (Get-ResumenProxy $ruta['proxy.log']), $Utf8)
+    if ($Medicion.Avisos.Count) { [IO.File]::WriteAllText($ruta['resultado.md'], (Get-Resultado $Medicion), $Utf8) }
 }
 
 # ---------------------------------------------------------------------------
@@ -734,6 +920,7 @@ function Invoke-Medicion($Entorno, [string]$PerfilKiro, [string]$PerfilVuelta, [
         return 1
     }
     Write-Host "Todo listo. Perfil a medir: $PerfilKiro. Perfil de vuelta: $($v.PerfilVuelta)."
+    Write-Host "Proxy revisado: $($Entorno.Proxy), versión $($v.VersionProxy)."
     if ($SoloVerificar) {
         Write-Host 'Solo se verificó: no se cambió nada.'
         return 0
@@ -744,22 +931,27 @@ function Invoke-Medicion($Entorno, [string]$PerfilKiro, [string]$PerfilVuelta, [
     $medicion = @{
         Perfil = $PerfilKiro; EstadoAntes = $v.Texto; EstadoDespues = ''; VersionDesktop = ''; VersionProxy = ''
         Comprobaciones = [Collections.Generic.List[object]]::new(); Posicion = $null; Fin = $null; Completa = $false
+        Avisos = [Collections.Generic.List[string]]::new()
     }
     $codigo = 0
     $cambio = 'en duda' # until the selector answers
     $guardado = $false
     try {
+        Write-Host 'Si esta consola se cierra, volvé al perfil de antes con Claude Desktop cerrado y este comando:'
+        Write-Host (Get-ComandoVuelta $Entorno $v.PerfilVuelta)
         Write-Host "Cambiando al perfil $PerfilKiro."
         $r = & $Entorno.Cambiar $Entorno $PerfilKiro
-        if ($r.Codigo -ne 0) {
+        if ($r['Vencido']) {
+            Write-Host $r.Texto -ForegroundColor Red
+            $cambio = 'sin terminar'
+        }
+        elseif ($r.Codigo -ne 0) {
             Write-Host "El selector no pudo cambiar de perfil (código $($r.Codigo)):" -ForegroundColor Red
             Write-Host $r.Texto -ForegroundColor Red
             $codigo = 1
         }
         else {
             $cambio = 'si'
-            Write-Host "Si esta ventana se cierra antes de terminar, volvé al perfil de antes con Claude Desktop cerrado y este comando:"
-            Write-Host "& `"$($Entorno.Selector)`" --switch $($v.PerfilVuelta)"
             $null = [IO.Directory]::CreateDirectory($Salida)
             $medicion.Posicion = Get-Posicion $Entorno
             Write-Host 'Abriendo Claude Desktop.'
@@ -784,7 +976,12 @@ function Invoke-Medicion($Entorno, [string]$PerfilKiro, [string]$PerfilVuelta, [
         }
     }
     finally {
-        if ($cambio -eq 'en duda') {
+        if ($cambio -eq 'en duda' -and -not (Wait-EnCurso $Entorno)) { $cambio = 'sin terminar' }
+        if ($cambio -eq 'sin terminar') {
+            Show-CambioSinTerminar $Entorno $v.PerfilVuelta
+            $codigo = 1
+        }
+        elseif ($cambio -eq 'en duda') {
             # The selector failed or was interrupted: its state says whether the
             # profile is still the one it was.
             $despues = $null
@@ -795,7 +992,7 @@ function Invoke-Medicion($Entorno, [string]$PerfilKiro, [string]$PerfilVuelta, [
                 Write-Host 'No hubo cambios: el perfil sigue siendo el de antes. Ya podés abrir Claude Desktop.'
             }
         }
-        if ($cambio -ne 'no') {
+        if ($cambio -notin 'no', 'sin terminar') {
             if ($medicion.Posicion -and -not $guardado -and -not $medicion.EstadoDespues) {
                 $medicion.Fin = [datetime]::Now
                 try { $medicion.EstadoDespues = (& $Entorno.Estado $Entorno).Texto }
@@ -809,7 +1006,10 @@ function Invoke-Medicion($Entorno, [string]$PerfilKiro, [string]$PerfilVuelta, [
                 }
                 catch { Write-Host "No se pudieron guardar todos los resultados: $_" -ForegroundColor Red }
             }
-            if ($guardado) { Write-Host "Resultados en $Salida" }
+            if ($guardado) {
+                Write-Host "Resultados en $Salida"
+                Write-Host $AvisoPrivado -ForegroundColor Yellow
+            }
         }
     }
     return $codigo
