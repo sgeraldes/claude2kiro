@@ -393,23 +393,28 @@ then on, actions that need a review wait for your approval or are refused.
 
 El log del proxy (`~/.claude2kiro/logs/<fecha>.log`) tiene una línea `[REQ]` por cada
 pedido a `/v1/messages` y a `/v1/messages/count_tokens`. Después de la ruta y antes
-del cuerpo, esa línea muestra tres cabeceras del pedido:
+del cuerpo, esa línea muestra cuatro cabeceras del pedido:
 
 | Campo | Cabecera |
 |---|---|
 | `beta=` | `anthropic-beta` |
 | `origin=` | `Origin` |
+| `host=` | `Host` |
 | `ua=` | `User-Agent` |
 
 ```text
-[2026-12-29 10:00:01.000] [REQ] [aaaa0001:000001] auto POST /v1/messages beta="per-turn-control-2026-07-01" origin="app://localhost" ua="..." | @size:80@{"model":...
+[2026-12-29 10:00:01.000] [REQ] [aaaa0001:000001] auto POST /v1/messages beta="per-turn-control-2026-07-01" origin="app://localhost" host="localhost:8080" ua="..." | @size:80@{"model":...
 ```
 
 Una cabecera que no vino no aparece. Cada valor va entre comillas, con los
-caracteres de control y la barra vertical escapados (`\n`, `\x7c`). Si pasa de 300 bytes
-se corta y lleva `… (cut)` al final. Las cabeceras con credenciales, `authorization` y
+caracteres de control y la barra vertical escapados (`\n`, `\x7c`). `beta=` se corta a
+los 2000 bytes y los demás a los 300; un valor cortado lleva `… (cut)` al final. Las cabeceras con credenciales, `authorization` y
 `x-api-key`, nunca se registran. El detalle de un pedido en la TUI muestra los mismos
 campos en `Headers`.
+
+Un proxy que registra estas cabeceras declara la capacidad `request-log-headers`. La del
+binario instalado está en `capabilities`, en la salida de `claude2kiro doctor --json`. La del
+proxy que está corriendo, en la cabecera `X-Claude2Kiro-Capabilities` de `GET /health`.
 
 ### Medir Claude Desktop en modo gateway
 
@@ -418,6 +423,15 @@ lista de 18 comprobaciones, guarda las respuestas con los logs de Desktop y del 
 vuelve al perfil de antes. Necesita Windows, PowerShell 7, el selector
 `claude-perfil.exe` y un proxy instalado que ya registre las cabeceras de la sección
 anterior. La spec es [medicion-desktop.md](specs/medicion-desktop.md).
+
+Antes de cambiar nada verifica las dos cosas que hacen falta para que los pedidos queden
+con sus cabeceras. Si falla alguna, termina sin cambios:
+
+- El proxy instalado declara `request-log-headers`. Si es anterior, el mensaje da el comando
+  para compilar e instalar el de `main`.
+- El proxy que ya responde en el puerto del perfil, si hay uno, también lo declara, porque
+  el selector usaría ese. Si es anterior, el mensaje dice el puerto. Lo tiene que detener
+  quien lo inició: el script no detiene procesos.
 
 Correlo desde una consola propia. Hay que cerrar Desktop, y eso corta las sesiones que
 viven adentro.

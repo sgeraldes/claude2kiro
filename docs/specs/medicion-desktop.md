@@ -31,10 +31,15 @@ corre Sebastián desde su propia consola, porque cerrar Desktop corta las sesion
 
 ### A. El proxy registra las cabeceras que hacen falta
 
-En la línea de log de cada pedido a `/v1/messages` y a `/v1/messages/count_tokens`, tres campos
-nuevos: `beta=` con el valor de `anthropic-beta`, `origin=` y `ua=` con `User-Agent`. Vacíos se
-omiten. Cada valor se recorta a 300 bytes y se cita con `%q`, como hace `quoteRefused` en
-`origin.go`. `Host` ya aparece cuando `guardLocal` rechaza; no hace falta en la línea normal.
+En la línea de log de cada pedido a `/v1/messages` y a `/v1/messages/count_tokens`, cuatro campos
+nuevos, en este orden: `beta=` con el valor de `anthropic-beta`, `origin=`, `host=` y `ua=` con
+`User-Agent`. Vacíos se omiten. `beta=` se recorta a 2000 bytes, porque la lista de Claude Code es
+larga y el valor buscado puede ser el último; los otros tres, a 300. Todos se citan con `%q`, como
+hace `quoteRefused` en `origin.go`.
+
+El proxy declara la capacidad `request-log-headers` para que el script sepa de antemano si la tiene:
+en el campo `capabilities` de `doctor --json` la del binario, y en la cabecera
+`X-Claude2Kiro-Capabilities` de `/health` la del proxy que está corriendo.
 
 No se registra ninguna cabecera de autenticación (`authorization`, `x-api-key`).
 
@@ -50,7 +55,8 @@ Pasos:
 
 1. Verificar antes de tocar nada: PowerShell 7, que existan el selector y el proxy, que `--status`
    diga "Política: ninguna", que el perfil Kiro exista y tenga token, y que el perfil de vuelta
-   exista. Con `-SoloVerificar` termina acá con el resultado. Si algo falla, dice qué y cómo se
+   exista. También que el proxy instalado declare `request-log-headers`, y que lo declare el que ya
+   responda en el puerto del perfil, si hay uno, porque el selector usaría ese. Con `-SoloVerificar` termina acá con el resultado. Si algo falla, dice qué y cómo se
    arregla, y termina sin cambios.
 2. Pedir que se cierre Desktop con Quit desde la bandeja y esperar a que no quede ningún
    `claude.exe` bajo `WindowsApps\Claude_`. El script nunca cierra ni mata procesos. Mientras espera,
@@ -69,8 +75,8 @@ Pasos:
    - `desktop-custom3p.txt`: las líneas de ese tramo que contienen `[custom-3p]` o `[managedConfig]`.
    - `proxy.log`: lo que el log del proxy creció desde el paso 4. Si cambió el día en el medio, los
      dos archivos.
-   - `proxy-resumen.txt`: de ese tramo, los valores distintos de `beta=`, `origin=` y `ua=` con su
-     cantidad, las líneas de pedidos rechazados por `guardLocal`, y cuántos pedidos traen
+   - `proxy-resumen.txt`: de ese tramo, los valores distintos de `beta=`, `origin=`, `host=` y `ua=`
+     con su cantidad, las líneas de pedidos rechazados por `guardLocal`, y cuántos pedidos traen
      `"safeguards"` en el cuerpo.
    - `status-antes.txt` y `status-despues.txt`: la salida de `--status`.
 8. `claude-perfil.exe --switch <PerfilVuelta>` y abrir Desktop.
@@ -110,7 +116,7 @@ carpeta del usuario y no se suben a ningún lado. `resultado.md` lo dice en su p
 
 ## Tests
 
-- A: test de la línea de log con las tres cabeceras, con valores largos recortados, con caracteres de
+- A: test de la línea de log con las cuatro cabeceras, con valores largos recortados, con caracteres de
   control citados, sin cabeceras, y que una cabecera de autenticación no aparece.
 - B: el script separa la lógica en funciones y trae un modo de prueba, `-Simulado`, que usa
   funciones falsas para el selector, para abrir Desktop, para saber si está abierto y para leer
@@ -123,6 +129,6 @@ carpeta del usuario y no se suben a ningún lado. `resultado.md` lo dice en su p
 
 ## Documentación
 
-- `docs/USAGE.md`: los tres campos nuevos de la línea de log y cómo correr la medición.
+- `docs/USAGE.md`: los cuatro campos nuevos de la línea de log y cómo correr la medición.
 - `docs/DESKTOP-EMULATION.md`: el Milestone 2 apunta a esta spec y al script. Lo actualiza la sesión
   que coordina.
