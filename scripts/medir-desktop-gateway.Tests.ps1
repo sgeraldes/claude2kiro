@@ -40,6 +40,20 @@ function New-Caso([string]$Nombre) {
     return @{ Salida = $salida; Entorno = New-EntornoSimulado ([IO.Path]::Combine($salida, 'simulado')) }
 }
 
+# What PowerShell would run: the words of each command, or the arguments of each
+# method, quotes removed. It fails unless it is a single statement.
+function Get-Palabras([string]$Comando) {
+    $errores = $null
+    $arbol = [Management.Automation.Language.Parser]::ParseInput($Comando, [ref]$null, [ref]$errores)
+    Assert-Igual $errores.Count 0 $Comando
+    Assert-Igual $arbol.EndBlock.Statements.Count 1 "instrucciones de $Comando"
+    $partes = $arbol.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -or $n -is [Management.Automation.Language.InvokeMemberExpressionAst] }, $false)
+    foreach ($parte in $partes) {
+        $hijos = if ($parte -is [Management.Automation.Language.CommandAst]) { $parte.CommandElements } else { @($parte.Member) + @($parte.Arguments) }
+        , @($hijos | ForEach-Object { if ($_ -is [Management.Automation.Language.StringConstantExpressionAst]) { $_.Value } else { $_.Extent.Text } })
+    }
+}
+
 function Write-Prueba([string]$Ruta, [string]$Texto) {
     $escritos.Add($Ruta)
     [IO.File]::WriteAllText($Ruta, $Texto, $Utf8)
@@ -98,7 +112,7 @@ try {
             @('sin-vuelta', { param($c) }, 'kiro-default', 'otro', 'No existe el perfil de vuelta otro'),
             @('sin-selector', { param($c) $c.Entorno.Selector += '.no' }, 'kiro-default', '', 'install.cmd'),
             @('sin-proxy', { param($c) $c.Entorno.Proxy += '.no' }, 'kiro-default', '', 'No se encontró claude2kiro-proxy.exe'),
-            @('proxy-viejo', { param($c) $c.Entorno.Registra = $false }, 'kiro-default', '', '&& Move-Item'),
+            @('proxy-viejo', { param($c) $c.Entorno.Registra = $false }, 'kiro-default', '', 'git clone'),
             @('puerto-viejo', { param($c) $c.Entorno.EnElPuerto = 'no registra' }, 'kiro-default', '', 'En el puerto 8080'),
             @('ps5', { param($c) $c.Entorno.VersionPowerShell = [version]'5.1' }, 'kiro-default', '', 'pwsh'),
             @('estado', { param($c) $c.Entorno.Estado = { param($e) @{ Codigo = 2; Texto = 'roto' } } }, 'kiro-default', '', 'roto')
@@ -167,6 +181,25 @@ try {
         }
     }
 
+    Test-Caso 'un proxy que no contesta o no arranca no se confunde con uno viejo' {
+        $lento = [IO.Path]::Combine($raiz, 'lento.cmd')
+        Write-Prueba $lento "@ping -n 4 127.0.0.1`r`n"
+        $c = New-Caso 'proxy-lento'
+        $c.Entorno.Proxy = $lento
+        $c.Entorno.InfoProxy = { param($e) Get-InfoProxy $e.Proxy 1 }
+        $v = Test-Preparacion $c.Entorno 'kiro-default' '' $c.Salida
+        Assert-Igual $v.Problemas.Count 1 'lento: problemas'
+        Assert-Contiene $v.Problemas[0] 'no contestó en 1 s' 'lento'
+        Assert-Contiene $v.Problemas[0] 'Volvé a correr este script' 'lento'
+        Assert-Igual $v.Problemas[0].Contains('git clone') $false 'lento: comando'
+
+        $c.Entorno.Proxy = $c.Entorno.Selector # a text file
+        $v = Test-Preparacion $c.Entorno 'kiro-default' '' $c.Salida
+        Assert-Igual $v.Problemas.Count 1 'no arranca: problemas'
+        Assert-Contiene $v.Problemas[0] 'El proxy instalado no se pudo iniciar: ' 'no arranca'
+        Assert-Contiene $v.Problemas[0] 'git clone' 'no arranca'
+    }
+
     Test-Caso '-SoloVerificar termina sin cambios' {
         $c = New-Caso 'solo-verificar'
         Assert-Igual (Invoke-Medicion $c.Entorno 'kiro-default' '' $c.Salida $true) 0 'código'
@@ -183,6 +216,26 @@ try {
         Assert-Igual ($c.Entorno.Cambios -join ' ') 'kiro-default' 'llamadas a --switch'
         Assert-Igual $c.Entorno.Aperturas 0 'Desktop abierto'
         Assert-Igual (Get-Salidas $c) '' 'archivos'
+    }
+
+    Test-Caso 'un selector que no arranca se dice y no parece una vuelta fallida' {
+        foreach ($cual in 'kiro-default', 'trabajo') {
+            $c = New-Caso "no-arranca-$cual"
+            $c.Entorno.Colgado = $cual
+            $c.Entorno.CambiarSimulado = $c.Entorno.Cambiar
+            $c.Entorno.Cambiar = {
+                param($e, $p)
+                if ($p -ne $e.Colgado) { return & $e.CambiarSimulado $e $p }
+                $e.Estado = { param($e) Invoke-Programa $e.Selector @('--status') 'El selector' 30 }
+                return Invoke-Programa $e.Selector @('--switch', $p) 'El selector' 30 $e # a text file
+            }
+            $corrida = Start-Medicion $c
+            Assert-Igual ($corrida.PS.EndInvoke($corrida.Espera)) 1 "$cual`: código"
+            $visto = Get-Mostrado $corrida
+            Assert-Contiene $visto 'El selector no se pudo iniciar: ' $cual
+            Assert-Igual $visto.Contains('No hubo cambios') ($cual -eq 'kiro-default') "$cual`: sin cambios"
+            Assert-Igual $visto.Contains('No se pudo volver') ($cual -eq 'trabajo') "$cual`: vuelta"
+        }
     }
 
     Test-Caso 'un --switch que falla después de cambiar el perfil lo devuelve' {
@@ -264,36 +317,62 @@ try {
         Assert-Igual (Get-RutaProxy '' $no '.;ruta') "$no\claude2kiro-proxy.exe" 'no está'
     }
 
-    # The part that swaps the files runs for real, in a folder with an apostrophe.
-    Test-Caso 'el comando de instalar acepta un apóstrofo y repone el proxy si falla' {
+    # PowerShell takes the five quotes as the same one.
+    Test-Caso 'los comandos que muestra son una sola instrucción con cualquier ruta' {
+        foreach ($signo in "'", [char]0x2018, [char]0x2019, [char]0x201A, [char]0x201B, ';', '#', '$x', '&', '`') {
+            $nombre = "o$signo; calc #$signo b"
+            $e = @{ Selector = "C:\$nombre\s.exe" }
+            Assert-Igual (@(Get-Palabras (Get-ComandoVuelta $e $nombre))[0] -join '|') "$($e.Selector)|--switch|$nombre" "vuelta con $signo"
+            Assert-Igual (@(Get-Palabras (Get-ComandoEstado $e))[0] -join '|') "$($e.Selector)|--status" "estado con $signo"
+
+            $exe = [IO.Path]::Combine($raiz, "$nombre.exe")
+            foreach ($instalado in $false, $true) {
+                if ($instalado) { Write-Prueba $exe 'x' }
+                $partes = @(Get-Palabras (Get-ComandoInstalar $exe))
+                Assert-Igual $partes.Count 5 "partes con $signo"
+                $clon = $partes[0][-1]
+                Assert-Igual ($partes[0] -join '|') "git|clone|--branch|main|https://github.com/sgeraldes/claude2kiro.git|$clon" 'clon'
+                Assert-Igual ([IO.Path]::GetDirectoryName($clon) + '\') ([IO.Path]::GetTempPath()) 'carpeta del clon'
+                Assert-Igual (@($partes[1][0..3] + $partes[1][-3..-1]) -join '|') "go|-C|$clon|build|-o|$exe.nuevo|." 'compilar'
+                Assert-Igual ($partes[3] -join '|') "git|-C|$clon|describe|--tags|--always" 'versión'
+                Assert-Igual ($partes[4][0..2] -join '|') "$(if ($instalado) { 'Replace' } else { 'Move' })|$exe.nuevo|$exe" 'poner'
+                if ($instalado) { Assert-Igual $partes[4][3].StartsWith("$exe.anterior-") $true 'el de antes' }
+            }
+        }
+    }
+
+    # The part that swaps the files runs for real, over a program that is running.
+    Test-Caso 'el comando de instalar cambia un proxy en uso y no lo pierde si falla' {
         $carpeta = [IO.Path]::Combine($raiz, "o'brien")
         $carpetas.Add($carpeta)
         $null = [IO.Directory]::CreateDirectory($carpeta)
         $exe = [IO.Path]::Combine($carpeta, 'p.exe')
+        $ping = [IO.Path]::Combine($env:SystemRoot, 'System32\ping.exe')
         $pwsh = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
         $cambiar = {
             param($comando)
-            $errores = $null
-            $null = [Management.Automation.Language.Parser]::ParseInput($comando, [ref]$null, [ref]$errores)
-            Assert-Igual $errores.Count 0 $comando
-            Assert-Contiene $comando 'git switch main && git pull' 'rama'
             $null = Invoke-Programa $pwsh @('-NoProfile', '-Command', $comando.Substring($comando.IndexOf(' . && ') + 6)) 'El cambio' 60
         }
-        Write-Prueba "$exe.nuevo" 'uno'
+        $escritos.Add("$exe.nuevo")
         $escritos.Add($exe)
+        [IO.File]::Copy($ping, "$exe.nuevo")
         & $cambiar (Get-ComandoInstalar $exe)
-        Assert-Igual ([IO.File]::ReadAllText($exe)) 'uno' 'sin proxy instalado'
+        Assert-Igual ([IO.File]::Exists($exe)) $true 'sin proxy instalado'
 
         $comando = Get-ComandoInstalar $exe
         $anterior = "$carpeta\" + [regex]::Match($comando, 'p\.exe\.anterior-[\d-]+').Value
         $escritos.Add($anterior)
         & $cambiar $comando
-        Assert-Igual ([IO.File]::ReadAllText($exe)) 'uno' 'falta el nuevo: queda el de antes'
+        Assert-Igual ([IO.File]::Exists($exe)) $true 'falta el nuevo: queda el de antes'
 
+        $corre = @{ EnCurso = $null }
+        $null = Invoke-Programa $exe @('-n', '6', '127.0.0.1') 'El proxy' 1 $corre
         Write-Prueba "$exe.nuevo" 'dos'
         & $cambiar $comando
+        Assert-Igual $corre.EnCurso.HasExited $false 'el de antes sigue corriendo'
         Assert-Igual ([IO.File]::ReadAllText($exe)) 'dos' 'el nuevo'
-        Assert-Igual ([IO.File]::ReadAllText($anterior)) 'uno' 'el de antes se conserva'
+        Assert-Igual ([IO.FileInfo]::new($anterior).Length) ([IO.FileInfo]::new($ping).Length) 'el de antes se conserva'
+        $corre.EnCurso.WaitForExit() # a running program cannot be deleted
     }
 
     Test-Caso 'avisa si no puede leer la ruta de un proceso claude' {
@@ -308,9 +387,10 @@ try {
     Test-Caso 'oculta las credenciales del log de Desktop' {
         $token = 'abc123DEF456' * 4
         foreach ($t in @(
-                @('{"inferenceGatewayApiKey":"a b\"c","url":"http://x"}', '{"inferenceGatewayApiKey":[oculto],"url":"http://x"}'),
-                @('"{\"gatewayToken\":\"corto\",\"n\":1}"', '"{\"gatewayToken\":[oculto],\"n\":1}"'),
-                @("  apiKey: 'corto',`n  modo: '3p'", "  apiKey: [oculto],`n  modo: '3p'"),
+                @('{"inferenceGatewayApiKey":"a b\"c","url":"http://x"}', '{"inferenceGatewayApiKey":"[oculto]","url":"http://x"}'),
+                @('"{\"gatewayToken\":\"corto\",\"n\":1}"', '"{\"gatewayToken\":\"[oculto]\",\"n\":1}"'),
+                @('"{\"gatewayToken\":\"a\\\"b\",\"n\":1}"', '"{\"gatewayToken\":\"[oculto]\",\"n\":1}"'),
+                @("  apiKey: 'corto',`n  modo: '3p'", "  apiKey: '[oculto]',`n  modo: '3p'"),
                 @("client_secret:`n  corto`nfin", "client_secret:`n  [oculto]`nfin"),
                 @('Authorization: Bearer corto fin', 'Authorization: [oculto] fin'),
                 @('"password": "sin cierre y', '"password": [oculto]'),
@@ -318,10 +398,42 @@ try {
                 @('envío bearer abcdefghijkl123 listo', 'envío bearer [oculto] listo'),
                 @('usa sk-ant-abc_12345678 y eyJhbGciOi.JIUzI1', 'usa [oculto] y [oculto]'),
                 @("suelto $token fin", 'suelto [oculto] fin'),
-                @('hasApiKey: true, token: null', 'hasApiKey: true, token: null'),
-                @('[custom-3p] 3P mode active, sesión 0f8fad5b-d9cb-469f-a165-70867728950e', '[custom-3p] 3P mode active, sesión 0f8fad5b-d9cb-469f-a165-70867728950e')
+                # Header lists
+                @('{"h":[{"name":"x-gw","value":"s3cr3t"},{"name":"b","value":"c d"}]}', '{"h":[{"name":"x-gw","value":"[oculto]"},{"name":"b","value":"[oculto]"}]}'),
+                @('{"value":"s3cr3t","name":"x-gw"}', '{"value":"[oculto]","name":"x-gw"}'),
+                @('"[{\"name\":\"x-gw\",\"value\":\"s3cr3t\"}]"', '"[{\"name\":\"x-gw\",\"value\":\"[oculto]\"}]"'),
+                @("{ name: 'x-gw',`n  value: 's3cr3t' }", "{ name: 'x-gw',`n  value: '[oculto]' }"),
+                @('{"key":"x-gw","value":"s3cr3t"}', '{"key":"[oculto]","value":"[oculto]"}'),
+                @('{"inferenceGatewayHeaders":{"x-gw":"s3cr3t"},"n":1}', '{"inferenceGatewayHeaders":[oculto],"n":1}'),
+                # Short names
+                @('{"pass":"a","pwd":"b","passphrase":"c","n":1}', '{"pass":"[oculto]","pwd":"[oculto]","passphrase":"[oculto]","n":1}'),
+                @('{"auth":"a","jwt":"b.c","sig":"d","sid":"e"}', '{"auth":"[oculto]","jwt":"[oculto]","sig":"[oculto]","sid":"[oculto]"}'),
+                @('{"credentials":{"user":"a","x":{"y":"b"}},"n":1}', '{"credentials":[oculto],"n":1}'),
+                @('credentials: { user: "a", x: "b', 'credentials: [oculto]'),
+                @('Cookie: a=b; c=d', 'Cookie: [oculto]'),
+                # URLs
+                @('url=http://user:p@ss@127.0.0.1:8080/ fin', 'url=http://[oculto]@127.0.0.1:8080/ fin'),
+                @('GET /x?X-Amz-Signature=deadbeef01&foo=1', 'GET /x?X-Amz-Signature=[oculto]&foo=1'),
+                @('GET /x?api_key=abc123&foo=1&bar=2 200', 'GET /x?api_key=[oculto]&foo=1&bar=2 200'),
+                # Without a separator
+                @('claude --password hunter --verbose', 'claude --password [oculto] --verbose'),
+                @('inferenceGatewayApiKey abc123 loaded', 'inferenceGatewayApiKey [oculto] loaded')
             )) {
             Assert-Igual (Hide-Claves $t[0]) $t[1] 'oculto'
+            Assert-Igual (Hide-Claves $t[1]) $t[1] 'oculto dos veces'
+        }
+    }
+
+    Test-Caso 'deja legible el resto del log de Desktop' {
+        foreach ($linea in @(
+                '[custom-3p] 3P mode active, gateway http://127.0.0.1:8080 models=[a,b]'
+                '[custom-3p] inferenceGatewayApiKey configured: true'
+                '[custom-3p] model list: http://127.0.0.1:8080/v1/models?limit=20&beta=true'
+                '[custom-3p] 3P mode active, sesión 0f8fad5b-d9cb-469f-a165-70867728950e'
+                '[managedConfig] hasApiKey: true, token: null'
+                '{"name":"claude","version":"19.1"} https://x.test/npm/pkg@1.2.3'
+            )) {
+            Assert-Igual (Hide-Claves $linea) $linea 'sin cambios'
         }
     }
 
@@ -356,7 +468,7 @@ try {
         Assert-Igual ((& $leer 'desktop-main.log') -split "`n").Count 4 'líneas de Desktop'
         Assert-Igual ((& $leer 'desktop-custom3p.txt').Trim() -split "\r?\n").Count 2 'líneas custom-3p'
         foreach ($n in 'desktop-main.log', 'desktop-custom3p.txt') {
-            Assert-Contiene (& $leer $n) 'inferenceGatewayApiKey: [oculto]' $n
+            Assert-Contiene (& $leer $n) 'inferenceGatewayApiKey: "[oculto]"' $n
             Assert-Igual (& $leer $n).Contains('clave-de-mentira') $false "$n`: clave"
         }
         Assert-Igual (& $leer 'proxy.log').Contains('anterior a la medición') $false 'log anterior'
@@ -430,6 +542,7 @@ try {
             Assert-Igual $codigo 1 "$modo`: código"
             Assert-Contiene (Get-Mostrado $corrida) 'No se pudo volver al perfil trabajo' $modo
             Assert-Contiene (Get-Mostrado $corrida) "& '$($c.Entorno.Selector)' --switch 'trabajo'" $modo
+            Assert-Igual (Get-Mostrado $corrida).Contains('Ctrl+C no corta este paso') ($modo -eq 'falla') "$modo`: Ctrl+C"
             Assert-Igual (Get-Salidas $c) ($siete -join ' ') "$modo`: archivos"
         }
     }
@@ -539,25 +652,31 @@ try {
     }
 }
 finally {
-    # Each file by its name, and each folder only once empty: something else in
-    # there makes this fail instead of being deleted.
-    foreach ($ruta in $escritos) { [IO.File]::Delete($ruta) }
-    foreach ($carpeta in $carpetas) {
-        foreach ($nombre in $siete) {
-            $ruta = [IO.Path]::Combine($carpeta, $nombre)
-            if ([IO.File]::Exists($ruta)) { [IO.File]::Delete($ruta) }
-        }
-        $maquina = [IO.Path]::Combine($carpeta, 'simulado')
-        if ([IO.Directory]::Exists($maquina)) {
-            $hoy = [datetime]::Now
-            foreach ($nombre in 'selector.txt', 'proxy.txt', 'main.log', $hoy.ToString("yyyy-MM-dd'.log'"), $hoy.AddDays(-1).ToString("yyyy-MM-dd'.log'")) {
-                [IO.File]::Delete([IO.Path]::Combine($maquina, $nombre))
+    try {
+        # Each file by its name, and each folder only once empty: something else in
+        # there makes this fail instead of being deleted.
+        foreach ($ruta in $escritos) { [IO.File]::Delete($ruta) }
+        foreach ($carpeta in $carpetas) {
+            foreach ($nombre in $siete) {
+                $ruta = [IO.Path]::Combine($carpeta, $nombre)
+                if ([IO.File]::Exists($ruta)) { [IO.File]::Delete($ruta) }
             }
-            [IO.Directory]::Delete($maquina)
+            $maquina = [IO.Path]::Combine($carpeta, 'simulado')
+            if ([IO.Directory]::Exists($maquina)) {
+                $hoy = [datetime]::Now
+                foreach ($nombre in 'selector.txt', 'proxy.txt', 'main.log', $hoy.ToString("yyyy-MM-dd'.log'"), $hoy.AddDays(-1).ToString("yyyy-MM-dd'.log'")) {
+                    [IO.File]::Delete([IO.Path]::Combine($maquina, $nombre))
+                }
+                [IO.Directory]::Delete($maquina)
+            }
+            if ([IO.Directory]::Exists($carpeta)) { [IO.Directory]::Delete($carpeta) }
         }
-        if ([IO.Directory]::Exists($carpeta)) { [IO.Directory]::Delete($carpeta) }
+        [IO.Directory]::Delete($raiz)
     }
-    [IO.Directory]::Delete($raiz)
+    catch {
+        $fallas++
+        Write-Host "FALLA  borrar los archivos de las pruebas en $raiz`n  $_" -ForegroundColor Red
+    }
 }
 
 if ($fallas) {

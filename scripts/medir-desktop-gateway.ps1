@@ -59,8 +59,10 @@ $Comprobaciones = @(
     @('uso', 'Ver si muestra consumo o créditos')
 )
 $AvisoPrivado = 'Esta carpeta tiene conversaciones completas, también las de otras sesiones que usaron el proxy de Kiro mientras duró la medición, con lo que esas sesiones leyeron de archivos y comandos. Queda en esta máquina: no la subas ni la compartas.'
+$SinCambios = 'No hubo cambios: el perfil sigue siendo el de antes. Ya podés abrir Claude Desktop.'
 # The proxy declares this when its log has the headers of each request.
 $Capacidad = 'request-log-headers'
+$NoInicio = -2
 $Respuestas = @{ s = 'funciona'; n = 'no funciona'; p = 'parcial'; x = 'no se pudo probar' }
 
 # Latin-1 maps each byte to one character, so the byte offsets of the proxy's
@@ -90,6 +92,7 @@ function Wait-Programa($Proceso, [string]$Que, [int]$Plazo) {
 
 # Past $Plazo seconds it stops waiting and says so in Vencido: it never kills
 # what it started. With $Entorno, the process is kept in EnCurso until it ends.
+# Codigo is $NoInicio when the program did not start, so it did nothing.
 function Invoke-Programa([string]$Ruta, [string[]]$Argumentos, [string]$Que, [int]$Plazo, $Entorno = $null) {
     $inicio = [Diagnostics.ProcessStartInfo]::new($Ruta)
     foreach ($a in $Argumentos) { $inicio.ArgumentList.Add($a) }
@@ -98,7 +101,8 @@ function Invoke-Programa([string]$Ruta, [string[]]$Argumentos, [string]$Que, [in
     $inicio.RedirectStandardError = $true
     $inicio.StandardOutputEncoding = $Utf8
     $inicio.StandardErrorEncoding = $Utf8
-    $proceso = [Diagnostics.Process]::Start($inicio)
+    try { $proceso = [Diagnostics.Process]::Start($inicio) }
+    catch { return @{ Codigo = $NoInicio; Vencido = $false; Texto = "$Que no se pudo iniciar: $($_.Exception.GetBaseException().Message)" } }
     if ($Entorno) { $Entorno.EnCurso = $proceso }
     $lecturas = [Threading.Tasks.Task[]]@($proceso.StandardOutput.ReadToEndAsync(), $proceso.StandardError.ReadToEndAsync())
     if (-not (Wait-Programa $proceso $Que $Plazo)) {
@@ -112,8 +116,10 @@ function Invoke-Programa([string]$Ruta, [string[]]$Argumentos, [string]$Que, [in
     return @{ Codigo = $proceso.ExitCode; Vencido = $false; Texto = ($lecturas[0].Result + $lecturas[1].Result).Trim() }
 }
 
+# PowerShell closes a literal with any of these five quotes, and reads two of
+# them as one.
 function ConvertTo-Literal([string]$Texto) {
-    return "'" + $Texto.Replace("'", "''") + "'"
+    return "'" + [regex]::Replace($Texto, "['\u2018\u2019\u201A\u201B]", '$0$0') + "'"
 }
 
 function Get-VersionDeRuta([string]$Ruta) {
@@ -122,7 +128,8 @@ function Get-VersionDeRuta([string]$Ruta) {
 }
 
 # Claude Code is also a claude.exe: only the path tells them apart. A path that
-# cannot be read comes back empty.
+# cannot be read comes back empty. For the selector that is an open Desktop
+# (desktopAbiertoReal in its src/sistema.c), and with one it refuses to switch.
 function Get-RutasClaude {
     foreach ($p in [Diagnostics.Process]::GetProcessesByName('claude')) {
         $ruta = "$($p.Path)"
@@ -156,8 +163,10 @@ function Get-RutaProxy([string]$Variable, [string]$Local, [string]$Path) {
 }
 
 # What the installed binary says of itself. It starts no server.
-function Get-InfoProxy([string]$Ruta) {
-    $texto = (Invoke-Programa $Ruta @('doctor', '--json', '--offline') 'El proxy instalado' 30).Texto
+function Get-InfoProxy([string]$Ruta, [int]$Plazo = 30) {
+    $r = Invoke-Programa $Ruta @('doctor', '--json', '--offline') 'El proxy instalado' $Plazo
+    if ($r.Vencido -or $r.Codigo -eq $NoInicio) { return @{ Version = ''; Registra = $false; Vencido = $r.Vencido; Falla = $r.Texto } }
+    $texto = $r.Texto
     $version = if ($texto -match '"version":\s*"([^"]+)"') { $Matches[1] } else { '' }
     return @{ Version = $version; Registra = $texto -match ('"capabilities":\s*\[[^\]]*"' + $Capacidad + '"') }
 }
@@ -340,18 +349,21 @@ function ConvertFrom-Estado([string]$Texto) {
     return $estado
 }
 
-# Builds main next to the installed binary and swaps them by renaming, which
-# works while another session runs the old one. If the second rename fails, the
-# last one puts the old binary back.
+# Builds main from a new clone, so the person's repository stays on its branch,
+# next to the installed binary. Replace swaps them in one call, keeps the old one
+# and works while another session runs it.
 function Get-ComandoInstalar([string]$Ruta) {
+    $sello = [datetime]::Now.ToString('yyyyMMdd-HHmmss')
+    $clon = ConvertTo-Literal ([IO.Path]::Combine([IO.Path]::GetTempPath(), "claude2kiro-$sello"))
     $final = ConvertTo-Literal $Ruta
     $nuevo = ConvertTo-Literal "$Ruta.nuevo"
-    $viejo = ConvertTo-Literal "$Ruta.anterior-$([datetime]::Now.ToString('yyyyMMdd-HHmmss'))"
-    $poner = "Move-Item -LiteralPath $nuevo -Destination $final"
-    if ([IO.File]::Exists($Ruta)) {
-        $poner = "& { Move-Item -LiteralPath $final -Destination $viejo && $poner || Move-Item -LiteralPath $viejo -Destination $final }"
-    }
-    return "git fetch --tags && git switch main && git pull --ff-only && go build -ldflags `"-X github.com/sgeraldes/claude2kiro/internal/tui/menu.Version=`$((git describe --tags --always).TrimStart('v'))`" -o $nuevo . && $poner"
+    $poner = "[IO.File]::Move($nuevo, $final)"
+    if ([IO.File]::Exists($Ruta)) { $poner = "[IO.File]::Replace($nuevo, $final, $(ConvertTo-Literal "$Ruta.anterior-$sello"))" }
+    return "git clone --branch main https://github.com/sgeraldes/claude2kiro.git $clon && go -C $clon build -ldflags `"-X github.com/sgeraldes/claude2kiro/internal/tui/menu.Version=`$((git -C $clon describe --tags --always).TrimStart('v'))`" -o $nuevo . && $poner"
+}
+
+function Get-ComandoEstado($Entorno) {
+    return "& $(ConvertTo-Literal $Entorno.Selector) --status"
 }
 
 function Get-ComandoVuelta($Entorno, [string]$Perfil) {
@@ -362,7 +374,7 @@ function Get-ComandoVuelta($Entorno, [string]$Perfil) {
 function Test-Preparacion($Entorno, [string]$PerfilKiro, [string]$PerfilVuelta, [string]$Salida) {
     $problemas = [Collections.Generic.List[string]]::new()
     $r = @{ Problemas = $problemas; Texto = ''; Activo = ''; PerfilVuelta = $PerfilVuelta; VersionProxy = '' }
-    $instalar = 'En la carpeta del repositorio claude2kiro, sin cambios pendientes, corré:'
+    $instalar = 'Este comando lo compila en una carpeta temporal nueva, lo instala y conserva el de antes. Necesita git y go:'
     if ($Entorno.VersionPowerShell.Major -lt 7) {
         $problemas.Add("Esta consola es PowerShell $($Entorno.VersionPowerShell) y hace falta la 7. Abrí una con el comando pwsh y corré el script ahí.")
         return $r
@@ -373,7 +385,13 @@ function Test-Preparacion($Entorno, [string]$PerfilKiro, [string]$PerfilVuelta, 
     else {
         $info = & $Entorno.InfoProxy $Entorno
         $r.VersionProxy = $info.Version
-        if (-not $info.Registra) {
+        if ($info['Vencido']) {
+            $problemas.Add("No se sabe si el proxy que usaría el selector registra las cabeceras de los pedidos. $($info.Falla) Se revisó $($Entorno.Proxy). Volvé a correr este script: la primera vez, el antivirus puede demorar a un programa.")
+        }
+        elseif ($info['Falla']) {
+            $problemas.Add("$($info.Falla). Se revisó $($Entorno.Proxy). Si al volver a correr este script pasa lo mismo, hay que instalarlo de nuevo. $instalar`n$(Get-ComandoInstalar $Entorno.Proxy)")
+        }
+        elseif (-not $info.Registra) {
             $version = if ($info.Version) { "versión $($info.Version)" } else { 'no se pudo leer su versión' }
             $problemas.Add("El proxy que usaría el selector no registra las cabeceras de los pedidos. Se revisó $($Entorno.Proxy) ($version). Hay que instalar el de main. $instalar`n$(Get-ComandoInstalar $Entorno.Proxy)")
         }
@@ -468,7 +486,7 @@ function Show-CambioSinTerminar($Entorno, [string]$Perfil) {
     Write-Host 'El selector no terminó de cambiar el perfil y este script no lo detuvo.' -ForegroundColor Red
     Write-Host 'El perfil activo puede ser el de antes o el nuevo, o estar a medio cambiar. No abras Claude Desktop todavía.' -ForegroundColor Red
     Write-Host 'Cuando el selector termine, este comando dice en qué quedó:' -ForegroundColor Red
-    Write-Host "& $(ConvertTo-Literal $Entorno.Selector) --status" -ForegroundColor Red
+    Write-Host (Get-ComandoEstado $Entorno) -ForegroundColor Red
     Write-Host "Si el perfil activo no es $Perfil, este vuelve a él:" -ForegroundColor Red
     Write-Host (Get-ComandoVuelta $Entorno $Perfil) -ForegroundColor Red
 }
@@ -479,13 +497,14 @@ function Restore-Perfil($Entorno, [string]$Perfil) {
     try {
         & $Entorno.CtrlCComoTecla $Entorno $true
         if (Wait-DesktopCerrado $Entorno -SePuedeAbandonar) {
-            Write-Host "Volviendo al perfil $Perfil."
+            Write-Host "Volviendo al perfil $Perfil. Ctrl+C no corta este paso: si se cortara, el perfil podría quedar a medio cambiar."
             $r = & $Entorno.Cambiar $Entorno $Perfil
             if ($r['Vencido']) {
                 Show-CambioSinTerminar $Entorno $Perfil
                 return $false
             }
-            if ($r.Codigo -ne 0) { $motivo = "El selector terminó con código $($r.Codigo): $($r.Texto)" }
+            if ($r.Codigo -eq $NoInicio) { $motivo = $r.Texto }
+            elseif ($r.Codigo -ne 0) { $motivo = "El selector terminó con código $($r.Codigo): $($r.Texto)" }
         }
         else { $motivo = 'Se dejó de esperar a que Claude Desktop se cierre.' }
     }
@@ -672,25 +691,46 @@ function Copy-Tramos($Tramos, [string]$Destino) {
 }
 
 # Desktop's log can have the configuration it started with, and that has the key
-# of the gateway. The rules hide too much rather than too little: the value of any
-# field whose name ends like a credential's, on its line or on the next one, and
-# whatever has the shape of a token.
+# of the gateway and its headers. The rules hide too much rather than too little.
+# What follows a hidden value on its line stays, and so do the quotes around it.
 function Hide-Claves([string]$Texto) {
     $o = '[oculto]'
-    $nombre = '(?<![\w.-])[\w.-]*(?:key|token|secret|password|passwd|authorization|credential|cookie)s?'
-    $valor = @(
-        '"(?:[^"\\\r\n]|\\.)*"', # JSON
-        '\\+"(?:[^"\\\r\n]|\\[^"\r\n])*\\+"', # JSON inside a string
-        '''(?:[^''\\\r\n]|\\.)*''',
-        '\\*["''][^\r\n]*', # a string that was cut
-        '\[[^\]]*\]',
-        '(?:bearer|basic)\s+[^\s,;"'']+',
-        '[^\s,;{}\[\]()"'']+'
-    ) -join '|'
-    $t = [regex]::Replace($Texto, "(?i)($nombre\\*[`"']?\s*[:=]\s*)(?!(?:true|false|null|undefined)\b)(?:$valor)", "`$1$o")
-    $t = [regex]::Replace($t, '(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{12,}', "`$1 $o")
-    $t = [regex]::Replace($t, '\b(?:sk-|gh[pousr]_|github_pat_|xox[a-z]-|ao[ar]A|eyJ|AKIA|ASIA)[A-Za-z0-9._~+/=:-]{8,}', $o)
-    return [regex]::Replace($t, '(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{40,}', $o)
+    $solo = '${antes}[oculto]'
+    $puesto = '${antes}${q}[oculto]${f}'
+    $nombre = '(?<![\w.-])[\w.-]*(?:key|token|secret|password|passwd|passphrase|pass|pwd|authorization|auth|credential|cookie|jwt|signature|sig|sid)s?'
+    $es = '\\*["'']?\s*[:=]\s*' # what separates a name from its value
+    $suelto = '[^\s,;{}\[\]()"''&]'
+    $objeto = '\{(?>[^{}]+|(?<n>\{)|(?<-n>\}))*(?(n)(?!))\}'
+    $valor = '(?!(?:true|false|null|undefined)\b)(?:' + (@(
+            '(?<q>")(?:[^"\\\r\n]|\\.)*(?<f>")' # JSON
+            '(?<q>'')(?:[^''\\\r\n]|\\.)*(?<f>'')'
+            '(?<q>\\+["''])(?:(?!(?<!\\)\k<q>)[^\r\n])*(?<f>(?<!\\)\k<q>)' # JSON inside a string
+            '\\*["''][^\r\n]*' # a string that was cut
+            '\[[^\]]*\]'
+            $objeto
+            '\{[^\r\n]*' # an object that was cut
+            '(?:bearer|basic)\s+[^\s,;"'']+'
+            "&?$suelto+"
+        ) -join '|') + ')'
+    $deLista = '(?<![\w.-])(?:name|key|header)' + $es
+    $elValor = '(?<![\w.-])value' + $es
+    foreach ($regla in @(
+            # Lists of {name, value}: the name of a header does not tell.
+            @("(?<antes>$deLista[^{}]{0,300}?$elValor)$valor", $puesto),
+            @("(?<antes>$elValor)$valor(?=\s*,\s*\\*[`"']?$deLista)", $puesto),
+            @("(?<antes>headers$es)$objeto", $solo),
+            @('(?<antes>\bcookie:\s*)[^\s=;"'']+=[^\r\n"'']*', $solo),
+            @("(?<antes>$nombre$es)$valor", $puesto),
+            # Without a separator: a flag, or a word that looks like a key.
+            @("(?<antes>(?=-)$nombre[ \t]+)(?!-)$valor", $puesto),
+            @("(?<antes>$nombre[ \t]+)(?=$suelto*\d)(?=$suelto*[a-z])$suelto{6,}", $solo),
+            @('(?<=//)[^\s/"''?#]+@', "$o@"),
+            @('\b(?<antes>(?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{12,}', $solo)
+        )) {
+        $Texto = [regex]::Replace($Texto, $regla[0], $regla[1], 'IgnoreCase')
+    }
+    $Texto = [regex]::Replace($Texto, '\b(?:sk-|gh[pousr]_|github_pat_|xox[a-z]-|ao[ar]A|eyJ|AKIA|ASIA)[A-Za-z0-9._~+/=:-]{8,}', $o)
+    return [regex]::Replace($Texto, '(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{40,}', $o)
 }
 
 # As Copy-Tramos, without the credentials: they are never on the disk.
@@ -945,6 +985,12 @@ function Invoke-Medicion($Entorno, [string]$PerfilKiro, [string]$PerfilVuelta, [
             Write-Host $r.Texto -ForegroundColor Red
             $cambio = 'sin terminar'
         }
+        elseif ($r.Codigo -eq $NoInicio) {
+            Write-Host $r.Texto -ForegroundColor Red
+            Write-Host $SinCambios
+            $cambio = 'no'
+            $codigo = 1
+        }
         elseif ($r.Codigo -ne 0) {
             Write-Host "El selector no pudo cambiar de perfil (código $($r.Codigo)):" -ForegroundColor Red
             Write-Host $r.Texto -ForegroundColor Red
@@ -989,7 +1035,7 @@ function Invoke-Medicion($Entorno, [string]$PerfilKiro, [string]$PerfilVuelta, [
             catch { Write-Host "No se pudo leer el perfil activo: $_" -ForegroundColor Yellow }
             if ($despues -and $despues.Codigo -eq 0 -and (ConvertFrom-Estado $despues.Texto).Activo -eq $v.Activo) {
                 $cambio = 'no'
-                Write-Host 'No hubo cambios: el perfil sigue siendo el de antes. Ya podés abrir Claude Desktop.'
+                Write-Host $SinCambios
             }
         }
         if ($cambio -notin 'no', 'sin terminar') {
