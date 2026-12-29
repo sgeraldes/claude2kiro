@@ -188,7 +188,7 @@ func TestRecoveredTurnsLookupKeepsTheEvictionOrder(t *testing.T) {
 func TestCORSPreflight(t *testing.T) {
 	streamTestSetup(t, func(w http.ResponseWriter, r *http.Request) { t.Error("the backend received a request") })
 	mux := buildServerMux(logger.NewLogger(10))
-	for path, methods := range map[string]string{countTokensPath: "POST, OPTIONS", "/v1/models": "GET, OPTIONS"} {
+	for path, methods := range map[string]string{"/v1/messages": "POST, OPTIONS", countTokensPath: "POST, OPTIONS", "/v1/models": "GET, OPTIONS"} {
 		for requested, allowed := range map[string]string{
 			"":                            "content-type, authorization, x-api-key, anthropic-version, anthropic-beta",
 			"content-type,x-stainless-os": "content-type,x-stainless-os",

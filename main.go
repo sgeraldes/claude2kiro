@@ -834,9 +834,8 @@ func modelUnavailableMessage(requested, kiroID string) string {
 // writeModelUnavailable responds to a request whose model Kiro can't serve,
 // without contacting the backend, and returns the HTTP status written (for
 // response logging). Nothing was sent before it, so a streaming request gets
-// the same plain 400 as a non-streaming one, readable by a browser client.
+// the same plain 400 as a non-streaming one.
 func writeModelUnavailable(w http.ResponseWriter, message string) int {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 	e := nonRetryableError(message)
 	w.WriteHeader(e.status)
@@ -4253,6 +4252,12 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 	mux.HandleFunc("/v1/messages", func(w http.ResponseWriter, r *http.Request) {
 		startTime := time.Now()
 
+		w.Header().Set("Access-Control-Allow-Origin", "*") // on every answer
+		if r.Method == http.MethodOptions {
+			answerPreflight(w, r, "POST, OPTIONS")
+			return
+		}
+
 		// Only handle POST requests
 		if r.Method != http.MethodPost {
 			lg.LogError("Unsupported request method: " + r.Method)
@@ -4857,7 +4862,6 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	if _, ok := w.(http.Flusher); !ok {
 		http.Error(w, "Streaming unsupported!", http.StatusInternalServerError)
@@ -7786,8 +7790,6 @@ const statusClientClosedRequest = 499
 // handleNonStreamRequestCtx is handleNonStreamRequest bound to the client's
 // request context: when the client disconnects, the backend request stops.
 func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropicReq AnthropicRequest, lg *logger.Logger, sessionID, requestID string) int {
-	w.Header().Set("Access-Control-Allow-Origin", "*") // on every answer, as when streaming
-
 	// Token and the identity it was read for, as one pair (see
 	// identity_failover.go). The dispatcher's own read of the token is only
 	// for the proactive refresh; it may belong to a previous identity by now.
