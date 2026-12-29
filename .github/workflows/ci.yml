@@ -12,6 +12,7 @@ jobs:
   test:
     name: Build, vet & test
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -48,10 +49,11 @@ jobs:
   windows-scripts:
     name: Windows script tests
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
 
       - name: Test the Claude Desktop measurement script
         shell: pwsh
-        run: pwsh -NoProfile -File scripts/medir-desktop-gateway.Tests.ps1
+        run: ./scripts/medir-desktop-gateway.Tests.ps1
