@@ -345,13 +345,30 @@ answers it instead.
 
 A request over 256 MB is refused with a `413` (`request_too_large`).
 
-When a conversation exceeds Kiro's input limit the error starts with
-`prompt is too long`, which Claude Code recognizes. Run `/compact` or `/clear`
-and retry.
+When a conversation exceeds Kiro's input limit the error is exactly
+`prompt is too long: N tokens > M maximum`, which Claude Code recognizes and
+uses to decide how much to trim. `N` is an estimate from the size of the request
+and `M` the model's limit in the catalog. If the error reaches you, run
+`/compact` or `/clear` and retry; removing unused MCP servers also makes every
+request smaller. The proxy's log repeats this advice on the error line.
+
+On a streaming request, an error that a retry cannot fix (context exceeded,
+unknown model, invalid request, access denied, no credits left) is an HTTP `400`
+and shows as `400` in the dashboard. If the stream had already started, a
+keepalive ping included, the error arrives inside it and the dashboard shows
+`200`.
 
 The live web dashboard (`claude2kiro credits --web`) charts credit history,
 burn rate, and projected runout from samples recorded every 15 minutes while
 the proxy runs.
+
+### Auto mode
+
+Kiro does not run the safety review that Claude Code's auto mode asks the
+provider for. The proxy accepts those requests and answers without a review
+result, and Claude Code checks the actions itself for the rest of the session.
+According to Anthropic's documentation that local check ends on 2027-02-16; from
+then on, actions that need a review wait for your approval or are refused.
 
 ## Troubleshooting
 
