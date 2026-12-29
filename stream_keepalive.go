@@ -188,7 +188,11 @@ func (k *keepaliveWriter) setDeadline(t time.Time) bool {
 // markGone records that the client is unreachable and tells the handler once.
 // A status that was never flushed did not reach the client, so it is taken
 // back: net/http buffers a small write, and only its flush shows the broken
-// connection. Callers hold mu.
+// connection. A write larger than that buffer goes out at once, so when the next
+// write fails before any flush, the log says 499 although the client may have
+// received a 200. That is accepted: every event is flushed right after it is
+// written, the client is gone either way, and net/http does not tell how much
+// of the buffer went out. Callers hold mu.
 func (k *keepaliveWriter) markGone() {
 	if k.gone {
 		return

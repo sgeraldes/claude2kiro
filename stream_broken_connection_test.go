@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sgeraldes/claude2kiro/internal/tui/logger"
@@ -66,6 +67,27 @@ func TestKeepaliveWriterKeepsTheStatusOfAStartedStream(t *testing.T) {
 	k.pingIfSilent(0)
 	if got := k.sentStatus(); got != http.StatusOK || !k.gone {
 		t.Errorf("sentStatus() = %d, gone = %v; want 200 and the client gone", got, k.gone)
+	}
+}
+
+// A write larger than net/http's buffer reaches the client without a flush. If
+// the next write fails before any flush, the status is taken back all the same
+// (see markGone).
+func TestKeepaliveWriterForgetsAStatusItNeverFlushed(t *testing.T) {
+	w := &failingWriter{liveRecorder: newLiveRecorder()}
+	k := newKeepaliveWriter(w, 0, nil)
+	if _, err := io.WriteString(k, "data: "+strings.Repeat("x", 64<<10)+"\n\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got := k.sentStatus(); got != http.StatusOK {
+		t.Fatalf("sentStatus() after a write = %d, want 200", got)
+	}
+	w.failWrite = true
+	if _, err := io.WriteString(k, "data: y\n\n"); err == nil {
+		t.Fatal("the second write must fail")
+	}
+	if got := k.sentStatus(); got != 0 || !k.gone {
+		t.Errorf("sentStatus() = %d, gone = %v; want 0 and the client gone", got, k.gone)
 	}
 }
 
