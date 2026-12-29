@@ -4729,7 +4729,7 @@ func serveProxyOnce(port string, lg *logger.Logger) (retry bool, served time.Dur
 	mux := buildServerMux(lg)
 
 	// Localhost-only proxy; TLS not needed for loopback traffic.
-	srv := &http.Server{Addr: ":" + port, Handler: mux}
+	srv := &http.Server{Handler: mux}
 
 	// Bind the port BEFORE writing the port file. A failed bind here (another
 	// claude2kiro already owns the port) must NOT touch the running proxy's
