@@ -633,12 +633,58 @@ func recoveryRequest(req AnthropicRequest, token TokenData, conversationID strin
 	return cw, body, err
 }
 
-// errContextTooLong is a recovery request that exceeded Kiro's input limit.
-var errContextTooLong = errors.New("the recovery request exceeds Kiro's input-size limit")
+// kiroRejection is Kiro's answer to a recovery request when it is not a 200.
+type kiroRejection struct {
+	status int
+	body   []byte
+}
 
-// sendRecoveryRequest sends body to the backend with the same headers as any
-// request and returns the response when it is a 200.
-func sendRecoveryRequest(ctx context.Context, cfg *config.Config, token TokenData, body []byte) (*http.Response, error) {
+func (r *kiroRejection) Error() string {
+	return fmt.Sprintf("status %d: %s", r.status, strings.TrimSpace(string(r.body)))
+}
+
+// sendRecoveryRequest sends the recovery request cw, whose marshalled form is
+// body. Like a first request, it is resent once without its reasoning when
+// Kiro rejects a signature. It returns the response when it is a 200, a
+// *kiroRejection when Kiro answered anything else, and the body last sent.
+func sendRecoveryRequest(ctx context.Context, cfg *config.Config, token TokenData, cw *CodeWhispererRequest, body []byte, logInfo func(string)) (*http.Response, []byte, error) {
+	resp, err := postRecoveryRequest(ctx, cfg, token, body)
+	var rejection *kiroRejection
+	if !errors.As(err, &rejection) || rejection.status != http.StatusBadRequest || !isThinkingSignatureInvalid(rejection.body) || cw.reasoning.turns == 0 {
+		return resp, body, err
+	}
+	turns, size := cw.reasoning.turns, cw.reasoning.bytes
+	reasoningStore.Evict(cw.stripReasoning()...)
+	stripped, err := json.Marshal(cw)
+	if err != nil {
+		return nil, body, err
+	}
+	logInfo(fmt.Sprintf("THINKING_SIGNATURE_INVALID on a recovery request convId=%s — resending once without the reasoning of %d turns (%d bytes); those turns are forgotten",
+		shortID(cw.ConversationState.ConversationId), turns, size))
+	resp, err = postRecoveryRequest(ctx, cfg, token, stripped)
+	return resp, stripped, err
+}
+
+// classifyRecoveryError is classifyKiroError for a failed recovery request sent
+// with token of identity ident. A 402 moves the proxy to the next identity, as
+// on a first request; when there is one the error is not terminal, because the
+// client's resend is served by it.
+func classifyRecoveryError(err error, ident identityRef, token TokenData, req rejectedRequest) (clientError, bool) {
+	var rejection *kiroRejection
+	if !errors.As(err, &rejection) {
+		return clientError{}, false
+	}
+	if isMonthlyQuotaExceeded(rejection.status, rejection.body) {
+		if _, _, req.quotaErr = switchToFallbackIdentity(ident, token); req.quotaErr == nil {
+			return clientError{}, false
+		}
+	}
+	return classifyKiroError(rejection.status, rejection.body, req)
+}
+
+// postRecoveryRequest sends body to the backend with the same headers as any
+// request.
+func postRecoveryRequest(ctx context.Context, cfg *config.Config, token TokenData, body []byte) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.Advanced.CodeWhispererEndpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -654,10 +700,7 @@ func sendRecoveryRequest(ctx context.Context, cfg *config.Config, token TokenDat
 	if resp.StatusCode != http.StatusOK {
 		errBody, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if resp.StatusCode == http.StatusBadRequest && isContextLengthExceeded(errBody) {
-			return nil, fmt.Errorf("%w: %s - %s", errContextTooLong, strings.TrimSpace(string(errBody)), contextTooLongHint)
-		}
-		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+		return nil, &kiroRejection{status: resp.StatusCode, body: errBody}
 	}
 	return resp, nil
 }

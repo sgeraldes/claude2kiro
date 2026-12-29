@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sgeraldes/claude2kiro/internal/config"
+	"github.com/sgeraldes/claude2kiro/internal/profile"
 	"github.com/sgeraldes/claude2kiro/internal/tui/logger"
 )
 
@@ -50,8 +52,35 @@ func TestClassifyKiroError(t *testing.T) {
 	}
 }
 
+// errorEnvelope decodes an Anthropic error.
+func errorEnvelope(t *testing.T, raw string) (errType, message string) {
+	t.Helper()
+	var got struct {
+		Type  string `json:"type"`
+		Error struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(raw), &got); err != nil || got.Type != "error" {
+		t.Fatalf("%q is not an error envelope: %v", raw, err)
+	}
+	return got.Error.Type, got.Error.Message
+}
+
+// streamedError is the envelope of the error event of a started stream.
+func streamedError(t *testing.T, body string) string {
+	t.Helper()
+	start, data, found := strings.Cut(body, "event: error\ndata: ")
+	if !found || !strings.HasPrefix(start, "event: message_start\n") {
+		t.Fatalf("want a started stream and then an error event; body:\n%s", body)
+	}
+	return data
+}
+
 // The same rejection gives the client the same status, type and message with
-// and without streaming, and the log the same status.
+// and without streaming, and the log the same status. The rejection of a
+// recovery request gives them too, as an event when the stream has started.
 func TestTerminalErrorsAreTheSameWithAndWithoutStreaming(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -73,12 +102,13 @@ func TestTerminalErrorsAreTheSameWithAndWithoutStreaming(t *testing.T) {
 				contentType              string
 				errType, message         string
 			}
-			answers := map[bool]answer{}
-			for _, stream := range []bool{true, false} {
-				t.Run(fmt.Sprintf("stream %v", stream), func(t *testing.T) {
+			ask := func(t *testing.T, stream bool, steps ...step) (got answer) {
+				t.Run(fmt.Sprintf("stream %v, %d steps", stream, len(steps)), func(t *testing.T) {
+					withRecoveredStore(t)
 					log := &bodyLog{}
-					backend, _ := stepBackend(log, tc.reject)
+					backend, _ := stepBackend(log, steps...)
 					reasoningHandlerSetup(t, backend)
+					withRecovery(t, true)
 					req := testRequest()
 					if tc.reasoning {
 						rememberResponse(t, getKiroModelID(reasoningTestModel), toolAnswer("plan", "SIG-T", "tu_t")...)
@@ -91,21 +121,16 @@ func TestTerminalErrorsAreTheSameWithAndWithoutStreaming(t *testing.T) {
 					}
 					lg := logger.NewLogger(50)
 					resp, body := postMessages(t, lg, string(raw))
-					var got struct {
-						Type  string `json:"type"`
-						Error struct {
-							Type    string `json:"type"`
-							Message string `json:"message"`
-						} `json:"error"`
+					if stream && len(steps) > 1 {
+						body = streamedError(t, body)
 					}
-					if err := json.Unmarshal([]byte(body), &got); err != nil || got.Type != "error" {
-						t.Fatalf("answer %q is not an error envelope: %v", body, err)
-					}
-					answers[stream] = answer{resp.StatusCode, loggedStatus(t, lg), len(log.all()),
-						resp.Header.Get("Content-Type"), got.Error.Type, got.Error.Message}
+					got = answer{status: resp.StatusCode, logged: loggedStatus(t, lg), requests: len(log.all()), contentType: resp.Header.Get("Content-Type")}
+					got.errType, got.message = errorEnvelope(t, body)
 				})
+				return got
 			}
-			streamed, plain := answers[true], answers[false]
+
+			streamed, plain := ask(t, true, tc.reject), ask(t, false, tc.reject)
 			if streamed != plain {
 				t.Errorf("the answers differ:\nstream     %+v\nnon-stream %+v", streamed, plain)
 			}
@@ -117,6 +142,107 @@ func TestTerminalErrorsAreTheSameWithAndWithoutStreaming(t *testing.T) {
 				plain.contentType != "application/json" || plain.errType != "invalid_request_error" || !strings.Contains(plain.message, tc.want) {
 				t.Errorf("answer = %+v, want a 400 invalid_request_error about %q after %d requests", plain, tc.want, requests)
 			}
+
+			// The same rejection of the request that recovers a cut response.
+			cut := cutAfter(frameToolStart)
+			streamed, recovered := ask(t, true, cut, tc.reject), ask(t, false, cut, tc.reject)
+			if streamed.message != recovered.message {
+				t.Errorf("the messages of the recovery request differ:\nstream     %q\nnon-stream %q", streamed.message, recovered.message)
+			}
+			if streamed.status != http.StatusOK || streamed.logged != http.StatusOK || streamed.errType != plain.errType || streamed.requests != requests+1 {
+				t.Errorf("recovery, stream: answer = %+v, want an invalid_request_error event on a 200 after %d requests", streamed, requests+1)
+			}
+			want := plain
+			want.requests++
+			if promptTooLong.MatchString(recovered.message) {
+				want.message = recovered.message // it carries the size of its own request
+			}
+			if recovered != want {
+				t.Errorf("recovery, non-stream:\ngot  %+v\nwant %+v", recovered, want)
+			}
+		})
+	}
+}
+
+// A recovery request whose reasoning is rejected is resent once without it, as
+// a first request is, and the answer goes on.
+func TestRecoveryRequestIsResentWithoutRejectedReasoning(t *testing.T) {
+	for name, run := range handlerRuns {
+		t.Run(name, func(t *testing.T) {
+			withRecoveredStore(t)
+			log := &bodyLog{}
+			backend, _ := stepBackend(log, cutAfter(frameToolStart), rejectWith(400, signatureInvalidBody), writtenAnswer)
+			reasoningHandlerSetup(t, backend)
+			withRecovery(t, true)
+			rememberResponse(t, getKiroModelID(reasoningTestModel), toolAnswer("plan", "SIG-T", "tu_t")...)
+			lg := logger.NewLogger(100)
+
+			out := run(t, toolTurnRequest(reasoningTestModel, "tu_t"), lg)
+			if !strings.Contains(out, "The file is written.") || strings.Contains(out, `"error"`) {
+				t.Errorf("want the recovered answer, got:\n%s", out)
+			}
+			bodies := log.all()
+			if len(bodies) != 3 || !strings.Contains(bodies[1], `"reasoningContent"`) || strings.Contains(bodies[2], `"reasoningContent"`) {
+				t.Errorf("want a recovery request with reasoning and then one without; got %d requests:\n%s", len(bodies), strings.Join(bodies, "\n"))
+			}
+			if !loggedLine(lg, logger.LogTypeInf, "THINKING_SIGNATURE_INVALID", "without") {
+				t.Errorf("no info line for the resend; entries: %+v", lg.GetEntries())
+			}
+		})
+	}
+}
+
+// Any other failure of a recovery request stays one the client resends. That
+// includes a 402 while another identity has credits: the proxy moves to it, so
+// the resent request is served.
+func TestRecoveryRequestOtherFailuresStayRetryable(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		reject   step
+		fallback bool
+	}{
+		{"throttled", rejectWith(429, `{"message":"slow down"}`), false},
+		{"overloaded", rejectWith(500, `{"message":"unexpectedly high load, please try again"}`), false},
+		{"unknown 400", rejectWith(400, `{"message":"Something else."}`), false},
+		{"rejected bearer", rejectWith(403, `{"message":"The bearer token included in the request is invalid."}`), false},
+		{"no credits, with a fallback", rejectWith(402, quotaBody), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setup := func(t *testing.T) {
+				withRecoveredStore(t)
+				backend, _ := stepBackend(&bodyLog{}, cutAfter(frameToolStart), tc.reject)
+				streamTestSetup(t, backend)
+				if tc.fallback {
+					withIdentities(t, map[string]TokenData{"": primaryToken(), "kiro2": fallbackToken()})
+					cfg := *config.Get()
+					cfg.Auth.FallbackProfiles = []string{"kiro2"}
+					withConfig(t, &cfg)
+				}
+				withRecovery(t, true)
+			}
+			check := func(t *testing.T, errType, want string) {
+				t.Helper()
+				if errType != want {
+					t.Errorf("error type = %q, want %q", errType, want)
+				}
+				if tc.fallback && profile.Active() != "kiro2" {
+					t.Errorf("active identity = %q, want kiro2", profile.Active())
+				}
+			}
+			t.Run("stream", func(t *testing.T) {
+				setup(t)
+				errType, _ := errorEnvelope(t, streamedError(t, runStream(t, testRequest(), logger.NewLogger(50))))
+				check(t, errType, "overloaded_error")
+			})
+			t.Run("non-stream", func(t *testing.T) {
+				setup(t)
+				rec, status := nonStreamOnce(t)
+				if status != http.StatusBadGateway {
+					t.Errorf("status = %d, want 502", status)
+				}
+				errType, _ := errorEnvelope(t, rec.Body.String())
+				check(t, errType, "api_error")
+			})
 		})
 	}
 }

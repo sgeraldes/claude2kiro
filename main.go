@@ -5375,14 +5375,20 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 		resp = nil
 		logMetering()
 		sentAt = time.Now()
-		next, err := sendRecoveryRequest(ctx, cfg, token, cwReqBody)
+		next, sentBody, err := sendRecoveryRequest(ctx, cfg, token, &cwReq, cwReqBody, lg.LogInfo)
+		cwReqBody = sentBody
 		if err != nil {
 			if clientGone("before the recovery request was answered") {
 				return ""
 			}
-			lg.LogError(fmt.Sprintf("Recovery request convId=%s failed: %v", convID, err))
-			if errors.Is(err, errContextTooLong) {
-				sendNonRetryableErrorEvent(w, contextTooLongMessage(len(cwReqBody), inputLimit))
+			rejection, terminal := classifyRecoveryError(err, ident, token, rejected(anthropicReq.Model, &cwReq, len(cwReqBody), inputLimit, nil))
+			errorLine := fmt.Sprintf("Recovery request convId=%s failed: %v", convID, err)
+			if rejection.hint != "" {
+				errorLine += " - " + rejection.hint
+			}
+			lg.LogError(errorLine)
+			if terminal {
+				sendClientError(w, rejection)
 				return ""
 			}
 			sendErrorEvent(w, flusher, "error", fmt.Errorf("CodeWhisperer Error on the request that recovers an interrupted response: %v", err))
@@ -8113,14 +8119,20 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 			convID, cause, silence.Round(time.Millisecond), time.Since(sentAt).Round(time.Millisecond), len(cwRespBody),
 			recoveryPath(kind, text), recoveries, maxRecoveries, what))
 		sentAt = time.Now()
-		next, serr := sendRecoveryRequest(ctx, cfg, token, cwReqBody)
+		next, sentBody, serr := sendRecoveryRequest(ctx, cfg, token, &cwReq, cwReqBody, logInfo)
+		cwReqBody = sentBody
 		if serr != nil {
 			if ctx.Err() != nil {
 				return statusClientClosedRequest
 			}
-			logError(fmt.Sprintf("Recovery request (non-stream) convId=%s failed: %v", convID, serr))
-			if errors.Is(serr, errContextTooLong) {
-				return writeNonStreamError(w, lg, http.StatusBadRequest, "invalid_request_error", contextTooLongMessage(len(cwReqBody), inputLimit))
+			rejection, terminal := classifyRecoveryError(serr, ident, token, rejected(anthropicReq.Model, &cwReq, len(cwReqBody), inputLimit, nil))
+			errorLine := fmt.Sprintf("Recovery request (non-stream) convId=%s failed: %v", convID, serr)
+			if rejection.hint != "" {
+				errorLine += " - " + rejection.hint
+			}
+			logError(errorLine)
+			if terminal {
+				return writeNonStreamError(w, lg, rejection.status, rejection.errType, rejection.message)
 			}
 			return writeNonStreamError(w, lg, http.StatusBadGateway, "api_error",
 				fmt.Sprintf("CodeWhisperer Error on the request that recovers an interrupted response: %v", serr))
