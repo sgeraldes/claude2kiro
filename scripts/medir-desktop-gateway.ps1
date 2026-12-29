@@ -58,6 +58,8 @@ $Comprobaciones = @(
     @('ajustes', 'Recorrer Ajustes y anotar qué secciones faltan respecto del perfil normal'),
     @('uso', 'Ver si muestra consumo o créditos')
 )
+# The proxy declares this when its log has the headers of each request.
+$Capacidad = 'request-log-headers'
 $Respuestas = @{ s = 'funciona'; n = 'no funciona'; p = 'parcial'; x = 'no se pudo probar' }
 
 # Latin-1 maps each byte to one character, so the byte offsets of the proxy's
@@ -112,6 +114,37 @@ function Get-RutaProxy {
     return $ruta
 }
 
+# What the installed binary says of itself. It starts no server.
+function Get-InfoProxy([string]$Ruta) {
+    $texto = (Invoke-Programa $Ruta @('doctor', '--json', '--offline')).Texto
+    $version = if ($texto -match '"version":\s*"([^"]+)"') { $Matches[1] } else { '' }
+    return @{ Version = $version; Registra = $texto -match ('"capabilities":\s*\[[^\]]*"' + $Capacidad + '"') }
+}
+
+# Who answers on a port: 'nadie', 'registra' (a proxy that logs the headers) or
+# 'no registra' (an older proxy, or another program).
+function Get-ProxyDelPuerto([int]$Puerto) {
+    $manejador = [Net.Http.HttpClientHandler]::new()
+    $manejador.UseProxy = $false
+    $cliente = [Net.Http.HttpClient]::new($manejador)
+    # Windows retries a refused connection for about two seconds.
+    $cliente.Timeout = [timespan]::FromSeconds(8)
+    try {
+        $r = $cliente.GetAsync("http://127.0.0.1:$Puerto/health").GetAwaiter().GetResult()
+        $valores = $null
+        if ($r.Headers.TryGetValues('X-Claude2Kiro-Capabilities', [ref]$valores) -and
+            (@($valores) -join ',') -split ',\s*' -contains $Capacidad) { return 'registra' }
+        return 'no registra'
+    }
+    catch {
+        for ($e = $_.Exception; $e; $e = $e.InnerException) {
+            if ($e -is [Net.Sockets.SocketException] -and $e.SocketErrorCode -eq 'ConnectionRefused') { return 'nadie' }
+        }
+        return 'no registra'
+    }
+    finally { $cliente.Dispose() }
+}
+
 function New-EntornoReal {
     return @{
         VersionPowerShell = $PSVersionTable.PSVersion
@@ -143,12 +176,8 @@ function New-EntornoReal {
             foreach ($ruta in @(Get-ProcesoDesktop)) { return Get-VersionDeRuta $ruta }
             return ''
         }
-        VersionProxy      = {
-            param($e)
-            $r = Invoke-Programa $e.Proxy @('doctor', '--json', '--offline')
-            if ($r.Texto -match '"version":\s*"([^"]+)"') { return $Matches[1] }
-            return ''
-        }
+        InfoProxy         = { param($e) Get-InfoProxy $e.Proxy }
+        ProxyDelPuerto    = { param($e, $puerto) Get-ProxyDelPuerto $puerto }
     }
 }
 
@@ -182,6 +211,9 @@ function New-EntornoSimulado([string]$Carpeta) {
         Abiertos          = 2
         Politica          = 'ninguna'
         Token             = 'si'
+        Registra          = $true
+        EnElPuerto        = 'nadie'
+        PuertosVistos     = [Collections.Generic.List[int]]::new()
         CodigoCambio      = 0
         Cambios           = [Collections.Generic.List[string]]::new()
         Aperturas         = 0
@@ -220,7 +252,7 @@ function New-EntornoSimulado([string]$Carpeta) {
                     ''
                 ) -join "`n")
             Add-Texto $e.LogDelDia (@(
-                    '[2026-01-01 00:00:03.000] [REQ] [aaaa0001:000001] claude-sonnet-4-5 POST /v1/messages beta="per-turn-control-2026-07-01" origin="app://localhost" ua="Claude/19 simulado" | @size:80@{"model":"claude-sonnet-4-5","safeguards":{"a":1},"messages":[]}'
+                    '[2026-01-01 00:00:03.000] [REQ] [aaaa0001:000001] claude-sonnet-4-5 POST /v1/messages beta="per-turn-control-2026-07-01" origin="app://localhost" host="localhost:8080" ua="Claude/19 simulado" | @size:80@{"model":"claude-sonnet-4-5","safeguards":{"a":1},"messages":[]}'
                     '[2026-01-01 00:00:03.500] [RES] [aaaa0001:000001] 200 /v1/messages (500ms)'
                     '[2026-01-01 00:00:04.000] [ERR] Requests from the origin "https://ejemplo.invalid" are not allowed ("POST /v1/messages")'
                     ''
@@ -236,7 +268,8 @@ function New-EntornoSimulado([string]$Carpeta) {
         Abandona          = { param($e) $false }
         CtrlCComoTecla    = { param($e, $si) }
         VersionDesktop    = { param($e) '19.0.0-simulado' }
-        VersionProxy      = { param($e) 'simulado' }
+        InfoProxy         = { param($e) @{ Version = 'simulado'; Registra = $e.Registra } }
+        ProxyDelPuerto    = { param($e, $puerto) $e.PuertosVistos.Add($puerto); $e.EnElPuerto }
     }
 }
 
@@ -251,10 +284,19 @@ function ConvertFrom-Estado([string]$Texto) {
         elseif ($linea -match '^Activo: (\S+) \(') { $estado.Activo = $Matches[1] }
         # The label is free text: the fields are looked for after it.
         elseif ($linea -match '^perfil (\S+) tipo=(\S+) etiqueta=".*" (.*)$') {
-            $estado.Perfiles[$Matches[1]] = @{ Tipo = $Matches[2]; Token = $Matches[3].Contains('token=si') }
+            $id, $tipo, $campos = $Matches[1], $Matches[2], $Matches[3]
+            $puerto = if ($campos -match '\bpuerto=(\d+)') { [int]$Matches[1] } else { 0 }
+            $estado.Perfiles[$id] = @{ Tipo = $tipo; Token = $campos.Contains('token=si'); Puerto = $puerto }
         }
     }
     return $estado
+}
+
+# Builds next to the installed binary and swaps them by renaming, which works
+# while another session runs the old one.
+function Get-ComandoInstalar([string]$Ruta) {
+    $viejo = "$Ruta.anterior-$([datetime]::Now.ToString('yyyyMMdd-HHmmss'))"
+    return "go build -ldflags `"-X github.com/sgeraldes/claude2kiro/internal/tui/menu.Version=`$((git describe --tags).TrimStart('v'))`" -o '$Ruta.nuevo' . && Move-Item '$Ruta' '$viejo' && Move-Item '$Ruta.nuevo' '$Ruta'"
 }
 
 # Step 1. It changes nothing; Problemas is empty when the measurement can start.
@@ -267,6 +309,16 @@ function Test-Preparacion($Entorno, [string]$PerfilKiro, [string]$PerfilVuelta, 
     }
     if (-not [IO.File]::Exists($Entorno.Proxy)) {
         $problemas.Add("No está el proxy en $($Entorno.Proxy). Instalalo con install.ps1, en la raíz del repositorio de claude2kiro.")
+    }
+    else {
+        $info = & $Entorno.InfoProxy $Entorno
+        if (-not $info.Registra) {
+            $version = if ($info.Version) { "versión $($info.Version)" } else { 'no se pudo leer su versión' }
+            $problemas.Add(@(
+                    "El proxy instalado no registra las cabeceras de los pedidos ($version, en $($Entorno.Proxy)). Hay que instalar el de main. En la carpeta del repositorio claude2kiro, con main al día, corré:"
+                    Get-ComandoInstalar $Entorno.Proxy
+                ) -join "`n")
+        }
     }
     if ([IO.File]::Exists($Salida) -or ([IO.Directory]::Exists($Salida) -and [IO.Directory]::GetFiles($Salida).Count)) {
         $problemas.Add("La carpeta de salida $Salida ya tiene archivos. Elegí otra con -Salida.")
@@ -295,6 +347,13 @@ function Test-Preparacion($Entorno, [string]$PerfilKiro, [string]$PerfilVuelta, 
     }
     elseif (-not $estado.Perfiles[$PerfilKiro].Token) {
         $problemas.Add("El perfil $PerfilKiro no tiene token de Kiro. Iniciá sesión con claude2kiro login y volvé a correr el script.")
+    }
+    # The selector uses a proxy that already answers on the profile's port.
+    if ($estado.Perfiles.ContainsKey($PerfilKiro) -and $estado.Perfiles[$PerfilKiro].Puerto) {
+        $puerto = $estado.Perfiles[$PerfilKiro].Puerto
+        if ((& $Entorno.ProxyDelPuerto $Entorno $puerto) -eq 'no registra') {
+            $problemas.Add("En el puerto $puerto ya hay un proxy que no registra las cabeceras de los pedidos, u otro programa, y el selector usaría ese. Lo tiene que detener quien lo inició: este script no detiene procesos. Después volvé a correrlo.")
+        }
     }
     if (-not $r.PerfilVuelta) { $r.PerfilVuelta = $estado.Activo }
     if (-not $r.PerfilVuelta) {
@@ -525,7 +584,7 @@ function Add-Entrada($Cuenta, [string]$Entrada) {
     $sesion = if ($Matches.ContainsKey(1)) { $Matches[1] } else { '' }
     $id = if ($Matches.ContainsKey(2)) { $Matches[2] } else { '' }
     Add-Cuenta $Cuenta.Rutas $Matches[3]
-    foreach ($m in [regex]::Matches($cabecera, ' (beta|origin|ua)=("(?:[^"\\]|\\.)*"(?:… \(cut\))?)')) {
+    foreach ($m in [regex]::Matches($cabecera, ' (beta|origin|host|ua)=("(?:[^"\\]|\\.)*"(?:… \(cut\))?)')) {
         $valor = $m.Groups[2].Value
         Add-Cuenta $Cuenta[$m.Groups[1].Value] $valor
         if ($valor.EndsWith('(cut)')) { $Cuenta.Cortados++ }
@@ -554,7 +613,7 @@ function Add-Entrada($Cuenta, [string]$Entrada) {
 
 function Get-ResumenProxy([string]$Ruta) {
     $cuenta = @{
-        beta = @{}; origin = @{}; ua = @{}; Rutas = @{}; Cuerpos = @{}
+        beta = @{}; origin = @{}; host = @{}; ua = @{}; Rutas = @{}; Cuerpos = @{}
         Rechazos = [Collections.Generic.List[string]]::new()
         Safeguards = 0; SinBase = 0; Cortados = 0
     }
@@ -582,10 +641,10 @@ function Get-ResumenProxy([string]$Ruta) {
     $lineas.Add('')
     $lineas.Add("Pedidos: $pedidos")
     foreach ($ruta in @($cuenta.Rutas.Keys | Sort-Object)) { $lineas.Add("  $($cuenta.Rutas[$ruta])  $ruta") }
-    if ($pedidos -and -not ($cuenta.beta.Count + $cuenta.origin.Count + $cuenta.ua.Count)) {
-        $lineas.Add('Ningún pedido trae beta=, origin= ni ua=: ese proxy es anterior a la versión que los registra. Actualizalo y repetí la medición.')
+    if ($pedidos -and -not ($cuenta.beta.Count + $cuenta.origin.Count + $cuenta.host.Count + $cuenta.ua.Count)) {
+        $lineas.Add('Ningún pedido trae beta=, origin=, host= ni ua=: ese proxy es anterior a la versión que los registra. Actualizalo y repetí la medición.')
     }
-    foreach ($campo in 'beta', 'origin', 'ua') {
+    foreach ($campo in 'beta', 'origin', 'host', 'ua') {
         $lineas.Add('')
         $lineas.Add("Valores de $campo=: $($cuenta[$campo].Count)")
         foreach ($par in @($cuenta[$campo].GetEnumerator() | Sort-Object @{ Expression = 'Value'; Descending = $true }, Key)) {
@@ -594,7 +653,7 @@ function Get-ResumenProxy([string]$Ruta) {
     }
     if ($cuenta.Cortados) {
         $lineas.Add('')
-        $lineas.Add("Valores recortados a 300 bytes por el proxy: $($cuenta.Cortados). Los marca (cut).")
+        $lineas.Add("Valores recortados por el proxy: $($cuenta.Cortados). Los marca (cut).")
     }
     $lineas.Add('')
     $lineas.Add("Pedidos rechazados por guardLocal: $($cuenta.Rechazos.Count)")
@@ -647,7 +706,7 @@ function Save-Medicion($Entorno, $Medicion, [string]$Salida) {
         $ruta[$n] = [IO.Path]::Combine($Salida, $n)
     }
     # The answers go first: they are the only thing that cannot be read again.
-    $Medicion.VersionProxy = & $Entorno.VersionProxy $Entorno
+    $Medicion.VersionProxy = (& $Entorno.InfoProxy $Entorno).Version
     [IO.File]::WriteAllText($ruta['resultado.md'], (Get-Resultado $Medicion), $Utf8)
     [IO.File]::WriteAllText($ruta['status-antes.txt'], $Medicion.EstadoAntes + "`n", $Utf8)
     [IO.File]::WriteAllText($ruta['status-despues.txt'], $Medicion.EstadoDespues + "`n", $Utf8)

@@ -85,6 +85,7 @@ try {
         Assert-Igual $e.Perfiles['trabajo'].Tipo 'claude' 'tipo'
         Assert-Igual $e.Perfiles['kiro-default'].Token $false 'token en la etiqueta'
         Assert-Igual $e.Perfiles['kiro-kiro2'].Token $true 'token'
+        Assert-Igual "$($e.Perfiles['kiro-kiro2'].Puerto) $($e.Perfiles['trabajo'].Puerto)" '8081 0' 'puerto'
         Assert-Igual (ConvertFrom-Estado 'Activo: sesiones en varios perfiles').Activo '' 'sin perfil activo'
     }
 
@@ -97,6 +98,8 @@ try {
             @('sin-vuelta', { param($c) }, 'kiro-default', 'otro', 'No existe el perfil de vuelta otro'),
             @('sin-selector', { param($c) $c.Entorno.Selector += '.no' }, 'kiro-default', '', 'install.cmd'),
             @('sin-proxy', { param($c) $c.Entorno.Proxy += '.no' }, 'kiro-default', '', 'install.ps1'),
+            @('proxy-viejo', { param($c) $c.Entorno.Registra = $false }, 'kiro-default', '', '&& Move-Item'),
+            @('puerto-viejo', { param($c) $c.Entorno.EnElPuerto = 'no registra' }, 'kiro-default', '', 'En el puerto 8080'),
             @('ps5', { param($c) $c.Entorno.VersionPowerShell = [version]'5.1' }, 'kiro-default', '', 'pwsh'),
             @('estado', { param($c) $c.Entorno.Estado = { param($e) @{ Codigo = 2; Texto = 'roto' } } }, 'kiro-default', '', 'roto')
         )
@@ -109,6 +112,58 @@ try {
             Assert-Igual (Invoke-Medicion $c.Entorno $t[2] $t[3] $c.Salida $false) 1 "$($t[0]): código"
             Assert-Igual "$($c.Entorno.Cambios.Count) $($c.Entorno.Aperturas) $($c.Entorno.Abiertos)" '0 0 2' "$($t[0]): cambios"
             Assert-Igual (Get-Salidas $c) '' "$($t[0]): archivos"
+        }
+    }
+
+    Test-Caso 'el proxy instalado y el que ya corre se revisan por separado' {
+        $c = New-Caso 'dos-viejos'
+        $c.Entorno.Registra = $false
+        $c.Entorno.EnElPuerto = 'no registra'
+        $v = Test-Preparacion $c.Entorno 'kiro-default' '' $c.Salida
+        Assert-Igual $v.Problemas.Count 2 'problemas'
+        Assert-Contiene $v.Problemas[0] $c.Entorno.Proxy 'binario'
+        Assert-Contiene $v.Problemas[0] 'el de main' 'de dónde sale el nuevo'
+        Assert-Contiene $v.Problemas[1] 'este script no detiene procesos' 'puerto'
+        Assert-Igual ($c.Entorno.PuertosVistos -join ' ') '8080' 'puerto del perfil'
+        $c.Entorno.Registra = $true
+        $c.Entorno.EnElPuerto = 'registra'
+        Assert-Igual (Test-Preparacion $c.Entorno 'kiro-default' '' $c.Salida).Problemas.Count 0 'uno nuevo que ya corre'
+    }
+
+    # A server of one answer, in another runspace: the client waits for it.
+    Test-Caso 'reconoce por /health qué proxy hay en un puerto' {
+        foreach ($t in @(
+                @('registra', "HTTP/1.1 200 OK`r`nX-Claude2Kiro-Capabilities: otra, request-log-headers`r`n"),
+                @('no registra', "HTTP/1.1 200 OK`r`nX-Claude2Kiro-Profile: default`r`n"),
+                @('no registra', "HTTP/1.1 404 Not Found`r`n")
+            )) {
+            $escucha = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+            $escucha.Start()
+            $ps = [powershell]::Create()
+            try {
+                $null = $ps.AddScript('param($l, $r) $c = $l.AcceptTcpClient(); $f = $c.GetStream(); $n = $f.Read([byte[]]::new(4096), 0, 4096); $b = [Text.Encoding]::ASCII.GetBytes($r); $f.Write($b, 0, $b.Length); $c.Dispose()')
+                $null = $ps.AddArgument($escucha).AddArgument($t[1] + "Content-Length: 0`r`nConnection: close`r`n`r`n").BeginInvoke()
+                Assert-Igual (Get-ProxyDelPuerto $escucha.LocalEndpoint.Port) $t[0] $t[1]
+            }
+            finally {
+                $puerto = $escucha.LocalEndpoint.Port
+                $escucha.Stop()
+                $ps.Dispose()
+            }
+        }
+        Assert-Igual (Get-ProxyDelPuerto $puerto) 'nadie' 'puerto cerrado'
+    }
+
+    Test-Caso 'lee la capacidad y la versión del proxy instalado' {
+        $cmd = [IO.Path]::Combine($raiz, 'doctor.cmd')
+        foreach ($t in @(
+                @('"version": "9.9", "capabilities": [ "otra", "request-log-headers" ], "checks": []', '9.9 True'),
+                @('"version": "1.12.2", "checks": [ "request-log-headers" ]', '1.12.2 False'),
+                @('Unknown command', ' False')
+            )) {
+            Write-Prueba $cmd "@echo {$($t[0])}`r`n"
+            $info = Get-InfoProxy $cmd
+            Assert-Igual "$($info.Version) $($info.Registra)" $t[1] $t[0]
         }
     }
 
@@ -224,12 +279,12 @@ try {
         $previo = '{"model":"m","ñ":1,"s'
         $lineas = @(
             '[2026-12-29 10:00:00.000] [INF] Kiro metering: 0.2 credits'
-            '[2026-12-29 10:00:01.000] [REQ] [aaaa0001:000001] m POST /v1/messages beta="a-1,b-2" origin="app://localhost" ua="Claude/19 (\"x\" \x7c ñ)" | @size:40@' + $previo + 'tream":true}'
+            '[2026-12-29 10:00:01.000] [REQ] [aaaa0001:000001] m POST /v1/messages beta="a-1,b-2" origin="app://localhost" host="localhost:8080" ua="Claude/19 (\"x\" \x7c ñ)" | @size:40@' + $previo + 'tream":true}'
             '[2026-12-29 10:00:01.500] [RES] [aaaa0001:000001] 200 /v1/messages (1s)'
             # The shared part ends inside the name of the field.
-            '[2026-12-29 10:00:02.000] [REQ] [aaaa0001:000002] m POST /v1/messages beta="a-1,b-2" ua="Claude/19 (\"x\" \x7c ñ)" | @size:60@@delta prev=000001 shared=' + $Utf8.GetByteCount($previo) + ' tail=20@afeguards":{},"t":[]}'
+            '[2026-12-29 10:00:02.000] [REQ] [aaaa0001:000002] m POST /v1/messages beta="a-1,b-2" host="127.0.0.1:8080" ua="Claude/19 (\"x\" \x7c ñ)" | @size:60@@delta prev=000001 shared=' + $Utf8.GetByteCount($previo) + ' tail=20@afeguards":{},"t":[]}'
             # The field is only in the shared part.
-            '[2026-12-29 10:00:03.000] [REQ] [aaaa0001:000003] m POST /v1/messages beta="c-3"… (cut) | @size:60@@delta prev=000002 shared=38 tail=2@1]}'
+            '[2026-12-29 10:00:03.000] [REQ] [aaaa0001:000003] m POST /v1/messages beta="c-3"… (cut) host="localhost:8080" | @size:60@@delta prev=000002 shared=38 tail=2@1]}'
             '[2026-12-29 10:00:04.000] [REQ] [bbbb0002:000009] m POST /v1/messages | @size:60@@delta prev=000008 shared=300 tail=2@x}'
             '[2026-12-29 10:00:05.000] [REQ] [000010] m POST /v1/messages/count_tokens ua="curl" | @size:60@{"messages":"dice \"safeguards\" y beta=\"no\""'
             '  "safeguards": {}}'
@@ -243,8 +298,9 @@ try {
             'Pedidos: 5', '  4  /v1/messages', '  1  /v1/messages/count_tokens', ''
             'Valores de beta=: 2', '  2  "a-1,b-2"', '  1  "c-3"… (cut)', ''
             'Valores de origin=: 1', '  1  "app://localhost"', ''
+            'Valores de host=: 2', '  2  "localhost:8080"', '  1  "127.0.0.1:8080"', ''
             'Valores de ua=: 2', '  2  "Claude/19 (\"x\" \x7c ñ)"', '  1  "curl"', ''
-            'Valores recortados a 300 bytes por el proxy: 1. Los marca (cut).', ''
+            'Valores recortados por el proxy: 1. Los marca (cut).', ''
             'Pedidos rechazados por guardLocal: 2', "  $($lineas[8])", "  $($lineas[9])", ''
             'Pedidos con "safeguards" en el cuerpo: 3'
             'Pedidos que siguen a uno anterior a la medición: 1. De ellos se revisó solo la parte nueva.', ''
