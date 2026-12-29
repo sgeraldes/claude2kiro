@@ -94,8 +94,16 @@ error terminal que llega antes del primer byte puede salir con su estado real.
   rechaza el token, el pedido se reenvía con el de la identidad vigente o con uno renovado, y cada
   credencial se renueva una vez por pedido del cliente. Si no queda con qué reenviar, el error sigue
   siendo reintentable y el reenvío del cliente recibe la respuesta de un primer pedido.
-- La ruta `/v1/messages` pone `Access-Control-Allow-Origin: *` antes de cualquier respuesta, también en
-  405, 413, falta de token y pedidos inválidos. `OPTIONS` responde el preflight con 204.
+- Un pedido con un `Origin` que no es local se rechaza con 403 y `permission_error` antes de que corra
+  cualquier ruta (`guardOrigin`, en `origin.go`). Una página cualquiera abierta en el navegador puede
+  llegar al puerto local y gastar créditos, y un POST simple sale sin preflight. Se aceptan los pedidos
+  sin `Origin` (Claude Code, curl, SDK), `app://localhost` (Claude Desktop) y `http` o `https` en
+  `localhost`, `127.0.0.1` o `[::1]` con cualquier puerto. El host se compara entero y `null` se
+  rechaza.
+- Un origen aceptado recibe `Access-Control-Allow-Origin` con ese mismo origen y `Vary: Origin` en
+  todas las respuestas de `/v1/messages`, también en 405, 413, falta de token y pedidos inválidos, y en
+  las demás rutas que antes mandaban `*`. Sin `Origin` no se manda ninguna cabecera CORS. `OPTIONS`
+  responde el preflight con 204.
 
 Fuera de alcance, con su motivo: `sendErrorEvent` (`overloaded_error`) sigue como evento SSE. Pasarlo
 a 529 cambia la política de reintentos del SDK y del propio Claude Code, y eso se mide aparte con

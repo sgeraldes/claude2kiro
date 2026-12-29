@@ -373,7 +373,7 @@ Kiro's percentage is relative to the catalog's `maxInputTokens`. Measured on 202
 
 With `advanced.anthropic_direct` on, the request is forwarded to Anthropic's own `/v1/messages/count_tokens` and the client gets that answer unchanged, as `/v1/messages` does in that mode.
 
-The request and its answer are logged like those of `/v1/messages`, so they show in the dashboard. CORS works as on `/v1/models`: every answer carries `Access-Control-Allow-Origin: *`, and `OPTIONS` gets a `204` that allows `POST, OPTIONS` (`GET, OPTIONS` on `/v1/models`) and the headers named in `Access-Control-Request-Headers`. When the preflight names none it allows `content-type`, `authorization`, `x-api-key`, `anthropic-version` and `anthropic-beta`.
+The request and its answer are logged like those of `/v1/messages`, so they show in the dashboard. CORS works as on every other route (see [Requests from a browser](#requests-from-a-browser)).
 
 Errors use the Anthropic envelope. The type is `invalid_request_error` for a `405` (any method other than POST and OPTIONS) and for a `400` (a body that does not parse or has no `model` or no `messages`).
 
@@ -419,9 +419,24 @@ The client message quotes at most 500 bytes of Kiro's answer and says when it wa
 
 The request that recovers an interrupted response is treated the same way. A rejection that a resend cannot fix gets the type and message a first request gets: a `400` without streaming, and an `error` event once the stream has started. If Kiro rejects a reasoning signature in it, it is resent without reasoning; that resend happens once per client request, counting the first request and every recovery, and no reasoning is sent again after it. If Kiro rejects the bearer token, the request is resent with the token of the current identity or with a refreshed one, and each set of credentials is refreshed once per client request. If the identity runs out of credits and another one is available, the proxy moves to that identity and the error stays retryable, so the client's resend is served. Any other failure of that request is an `overloaded_error` event, or a `502` `api_error` without streaming.
 
-Every `/v1/messages` answer carries `Access-Control-Allow-Origin: *`, successes and errors, with and without streaming, including the ones given before Kiro is asked (`405`, `413`, a missing token, invalid JSON, a missing `model` or `messages`). `OPTIONS /v1/messages` answers the browser's preflight with a `204`.
-
 The log and the dashboard record the status that was sent. A client that leaves before the first byte is recorded as `499`, as without streaming.
+
+### Requests from a browser
+
+Any page open in the user's browser can reach a local port, so the proxy checks the `Origin` header of every request, on every route, before doing anything else (`origin.go`).
+
+| `Origin` | Result |
+|---|---|
+| None (Claude Code, curl, SDKs) | Served, without CORS headers |
+| `app://localhost` (Claude Desktop) | Served |
+| `http` or `https` on `localhost`, `127.0.0.1` or `[::1]`, any port | Served |
+| Anything else, `null` included | `403` with a `permission_error` that names the origin, without CORS headers |
+
+The host is compared whole, so `http://localhost.evil.example` is refused. The check covers a `POST` that the browser sends without a preflight.
+
+For an allowed origin, answers carry `Access-Control-Allow-Origin` with that origin and `Vary: Origin`. This applies to `/v1/messages`, `/v1/messages/count_tokens`, `/v1/models`, `/credits`, `/credits/history` and `/resolve`, successes and errors, with and without streaming, including the ones given before Kiro is asked. `/agents`, `/health` and `/dashboard` send no CORS headers. In Anthropic direct mode the CORS headers of Anthropic's answer are replaced by the proxy's.
+
+`OPTIONS` gets a `204` on `/v1/messages` and `/v1/messages/count_tokens` (`POST, OPTIONS`) and on `/v1/models` (`GET, OPTIONS`). It allows the headers named in `Access-Control-Request-Headers`, or `content-type`, `authorization`, `x-api-key`, `anthropic-version` and `anthropic-beta` when it names none.
 
 ### Beta headers and auto mode
 
