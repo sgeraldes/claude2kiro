@@ -69,18 +69,22 @@ error terminal que llega antes del primer byte puede salir con su estado real.
 - Sin streaming, los mismos rechazos de Kiro salen con el mismo error. `classifyKiroError`
   (`kiro_errors.go`) recibe el estado y el cuerpo de Kiro y devuelve el estado, el tipo y el mensaje
   para el cliente, y lo usan los dos caminos. Contexto excedido, modelo inexistente, cuerpo inválido,
-  403 de acceso, firma de razonamiento rechazada y créditos agotados salen con 400 e
+  403 con el motivo de Kiro, firma de razonamiento rechazada y créditos agotados salen con 400 e
   `invalid_request_error`.
 - Los errores transitorios y el token rechazado siguen como estaban en cada camino: evento SSE en
   streaming, estado de Kiro con `api_error` sin streaming. La interrupción sin recuperación ya salía
   con 400 en los dos.
-- Un 403 es un acceso denegado solo si su cuerpo es JSON, nombra `AccessDeniedException` en `__type` o
-  en `reason` y no describe un token rechazado. Un 403 vacío, con HTML o con otro contenido sigue
-  siendo reintentable. `isInvalidBearerToken` reconoce también `security token` e `Invalid token`.
+- Un 403 cuyo cuerpo es un objeto JSON es definitivo, salvo que describa un token rechazado. Si nombra
+  `AccessDeniedException` en `__type` o en `reason`, el mensaje dice que el modelo no suele estar
+  disponible en la cuenta o el plan. Si no, dice que Kiro rechazó el pedido (`Kiro refused the
+  request`). Un 403 vacío, con HTML o con otro contenido sigue siendo reintentable.
+- `isInvalidBearerToken` reconoce un token rechazado por un `__type` que contiene `ExpiredToken` o por
+  estos textos: `bearer token`, `security token`, `invalid token`, `token is invalid`,
+  `token expired`, `token has expired` e `invalid_token`. La palabra token sola no alcanza.
 - Un 400 con `THINKING_SIGNATURE_INVALID` se clasifica como firma rechazada aunque además sea un
   `InvalidRequestException`. Cualquier 402 cuenta como créditos agotados, con o sin cuerpo.
 - El mensaje al cliente cita hasta 500 bytes de la respuesta de Kiro, cortados entre caracteres y con
-  un aviso del corte. Una respuesta que no es JSON no se cita, porque puede ser la página de un
+  un aviso del corte. Una respuesta que no es un objeto JSON no se cita, porque puede ser la página de un
   firewall con nombres internos. El log guarda la respuesta entera en los dos casos.
 - El pedido que recupera una respuesta interrumpida usa el mismo clasificador. `recoverySender`
   (`recovery_sender.go`) devuelve el estado y el cuerpo de Kiro, y un rechazo definitivo da el mismo
@@ -98,13 +102,18 @@ error terminal que llega antes del primer byte puede salir con su estado real.
   cualquier ruta (`guardLocal`, en `origin.go`). Una página cualquiera abierta en el navegador puede
   llegar al puerto local y gastar créditos, y un POST simple sale sin preflight. Se aceptan los pedidos
   sin `Origin` (Claude Code, curl, SDK), `app://localhost` (Claude Desktop) y `http` o `https` en
-  `localhost`, `127.0.0.1` o `[::1]` con cualquier puerto. El host se compara entero y `null` se
-  rechaza.
-- El mismo control rechaza un pedido cuyo `Host` no es `localhost`, `127.0.0.1` o `[::1]`, con puerto o
-  sin él. Un `Host` vacío también se rechaza. Un sitio puede apuntar su propio dominio a `127.0.0.1`:
+  `localhost`, `127.0.0.1` o `[::1]`, sin puerto o con uno de 1 a 65535. El host se compara entero y
+  `null` se rechaza. Si llegan varios `Origin`, todos tienen que ser aceptados.
+- El mismo control rechaza un pedido cuyo `Host` no es `localhost`, `127.0.0.1` o `[::1]`, sin
+  puerto o con uno de 1 a 65535. Un `Host` vacío también se rechaza. Un sitio puede apuntar su propio dominio a `127.0.0.1`:
   para el navegador esos pedidos son del mismo origen, así que un GET sale sin `Origin` y la página
   podría leer `/credits` o `/agents`. El proxy escucha solo en `127.0.0.1`, así que lo único que queda
   afuera es un nombre propio apuntado a esa dirección. Lo prueba `proxy_host_test.go`.
+- El 403 y su línea de log citan el `Origin` o el `Host` rechazado entre comillas, con los caracteres
+  de control escapados y cortado a 200 bytes.
+- El servidor local que espera al navegador en el login Enterprise (`loginCallbackHandler`) lleva el
+  mismo control, para que otro sitio no pueda terminar un login en curso. El navegador vuelve con un
+  GET a `127.0.0.1` sin `Origin`, que pasa.
 - Un origen aceptado recibe `Access-Control-Allow-Origin` con ese mismo origen y `Vary: Origin` en
   todas las respuestas de `/v1/messages`, también en 405, 413, falta de token y pedidos inválidos, y en
   las demás rutas que antes mandaban `*`. Sin `Origin` no se manda ninguna cabecera CORS. `OPTIONS`
@@ -135,8 +144,8 @@ Contra el backend simulado que ya usan los tests, sin llamar a Kiro.
   ping corriendo comprueba que no hay escritura después del error. Los demás errores que no se
   reintentan (modelo inexistente, cuerpo inválido, 403 de acceso) salen con 400 cuando son lo primero.
   Cada rechazo de Kiro que no se reintenta pasa por los dos caminos, en el primer pedido y en el de
-  recuperación, y se comparan estado, tipo y mensaje (`kiro_errors_test.go`). Con una conexión rota, el estado registrado es 499
-  (`stream_broken_connection_test.go`). El reenvío sin razonamiento, los créditos y el token en el
+  recuperación, y se comparan estado, tipo y mensaje (`kiro_errors_test.go`). Con una
+  conexión rota, el estado registrado es 499 (`stream_broken_connection_test.go`). El reenvío sin razonamiento, los créditos y el token en el
   pedido de recuperación están en `recovery_request_test.go`; la cabecera CORS, en
   `messages_cors_test.go`.
 - C: el test descrito en la sección C.

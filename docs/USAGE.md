@@ -353,15 +353,15 @@ and `M` the model's limit in the catalog. If the error reaches you, run
 request smaller. The proxy's log repeats this advice on the error line.
 
 An error that a retry cannot fix (context exceeded, unknown model, invalid
-request, access denied, rejected reasoning signature, no credits left, an
-interrupted response that could not be recovered) is an HTTP `400` and shows as
+request, access denied or another refusal by Kiro, rejected reasoning signature,
+no credits left, an interrupted response that could not be recovered) is an HTTP `400` and shows as
 `400` in the dashboard, with and without streaming. If a stream had already
 started, a keepalive ping included, the error arrives inside it and the
 dashboard shows `200`. The same errors apply when Kiro rejects the request that
 recovers an interrupted response.
 
 From a browser, only Claude Desktop (`app://localhost`) and pages served from
-`localhost`, `127.0.0.1` or `[::1]`, on any port, can use the proxy. A request
+`localhost`, `127.0.0.1` or `[::1]`, on any valid port, can use the proxy. A request
 from any other page gets a `403` (`permission_error`), so a site you visit cannot
 spend your credits. Claude Code, curl and the SDKs send no `Origin` header and
 are not affected.
@@ -371,9 +371,10 @@ request to any other host name, such as an entry in your hosts file or
 `host.docker.internal`, gets a `403` that names the host.
 
 An error message quotes up to 500 bytes of Kiro's answer, and none of it when the
-answer is not JSON, such as the page of a corporate firewall. The proxy's log has
-the whole answer. A `403` that does not name an access denial is treated as
-temporary, so the client may retry it. If the token expires while an interrupted
+answer is not a JSON object, such as the page of a corporate firewall. The proxy's
+log has the whole answer. A `403` like that, or an empty one, is treated as
+temporary, so the client may retry it; a `403` that Kiro explains is final. If the
+token expires while an interrupted
 response is being recovered, the proxy renews it and continues.
 
 The live web dashboard (`claude2kiro credits --web`) charts credit history,

@@ -407,15 +407,17 @@ The error is a `400`, except on a stream that has already started (next section)
 
 ### Errors on a streaming request
 
-An error the client must not resend (`invalid_request_error`: context exceeded, unknown model, invalid body, access denied, a rejected reasoning signature that the one resend without reasoning did not fix, no credits left on any identity, a rejected bearer token with no identity left, an interrupted response that recovery cannot complete) goes out as a plain HTTP `400` with `Content-Type: application/json` and the Anthropic envelope when the proxy has sent nothing yet. Once the stream has started, the `200` is already out and the same envelope goes as an SSE `error` event. A keepalive `ping` also starts the stream, so a rejection that takes longer than `network.stream_keepalive_interval` to arrive is an event.
+An error the client must not resend (`invalid_request_error`: context exceeded, unknown model, invalid body, access denied or any other refusal Kiro explains in a `403`, a rejected reasoning signature that the one resend without reasoning did not fix, no credits left on any identity, a rejected bearer token with no identity left, an interrupted response that recovery cannot complete) goes out as a plain HTTP `400` with `Content-Type: application/json` and the Anthropic envelope when the proxy has sent nothing yet. Once the stream has started, the `200` is already out and the same envelope goes as an SSE `error` event. A keepalive `ping` also starts the stream, so a rejection that takes longer than `network.stream_keepalive_interval` to arrive is an event.
 
 A retryable error (`overloaded_error`) is always an SSE event on a `200`, first or not.
 
-Without streaming, Kiro's rejections that a resend cannot fix (context exceeded, unknown model, invalid body, access denied, reasoning signature, no credits left) get the same `400`, type and message: both paths take them from `classifyKiroError` (`kiro_errors.go`), so Kiro's own `402` or `403` does not reach the client in those cases. Kiro's other errors, a rejected bearer token included, keep Kiro's status with the type `api_error`.
+Without streaming, Kiro's rejections that a resend cannot fix (context exceeded, unknown model, invalid body, access denied and the other explained `403`s, reasoning signature, no credits left) get the same `400`, type and message: both paths take them from `classifyKiroError` (`kiro_errors.go`), so Kiro's own `402` or `403` does not reach the client in those cases. Kiro's other errors, a rejected bearer token included, keep Kiro's status with the type `api_error`.
 
-A `403` counts as access denied only when its JSON body names `AccessDeniedException` in `__type` or `reason` and does not describe a rejected token. Any other `403`, such as an empty one or the HTML page of a firewall, stays retryable. Any `402` counts as no credits left, whatever its body says.
+A `403` whose body is a JSON object is Kiro's own refusal and a resend does not fix it, unless it describes a rejected token. When it names `AccessDeniedException` in `__type` or `reason`, the message says that the model is usually not available on the account or plan; otherwise it says that Kiro refused the request. A `403` with any other body, such as an empty one or the HTML page of a firewall, stays retryable.
 
-The client message quotes at most 500 bytes of Kiro's answer and says when it was cut. An answer that is not JSON is not quoted. The log has the whole answer in both cases.
+A `403` describes a rejected token when its `__type` contains `ExpiredToken`, or when its text says `bearer token`, `security token`, `invalid token`, `token is invalid`, `token expired`, `token has expired` or `invalid_token`, in any case. The word token alone does not count. Any `402` counts as no credits left, whatever its body says.
+
+The client message quotes at most 500 bytes of Kiro's answer and says when it was cut. An answer that is not a JSON object is not quoted. The log has the whole answer in both cases.
 
 The request that recovers an interrupted response is treated the same way. A rejection that a resend cannot fix gets the type and message a first request gets: a `400` without streaming, and an `error` event once the stream has started. If Kiro rejects a reasoning signature in it, it is resent without reasoning; that resend happens once per client request, counting the first request and every recovery, and no reasoning is sent again after it. If Kiro rejects the bearer token, the request is resent with the token of the current identity or with a refreshed one, and each set of credentials is refreshed once per client request. If the identity runs out of credits and another one is available, the proxy moves to that identity and the error stays retryable, so the client's resend is served. Any other failure of that request is an `overloaded_error` event, or a `502` `api_error` without streaming.
 
@@ -425,20 +427,22 @@ The log and the dashboard record the status that was sent. A client that leaves 
 
 Any page open in the user's browser can reach a local port, so the proxy checks the `Host` and `Origin` headers of every request, on every route, before doing anything else (`guardLocal`, in `origin.go`).
 
-`Host` must be `localhost`, `127.0.0.1` or `[::1]`, with any port or none. Any other host, an empty one included, gets a `403` with a `permission_error` that names it. This stops a site that points its own domain at `127.0.0.1`: for the browser its requests are same-origin, so a `GET` carries no `Origin` and the page could read the answer. The proxy listens only on `127.0.0.1`, so a client that reaches it through another name, such as an entry in the hosts file or `host.docker.internal`, has to send one of those three hosts.
+`Host` must be `localhost`, `127.0.0.1` or `[::1]`, with a port from 1 to 65535 or none. Any other host, an empty one included, gets a `403` with a `permission_error` that names it. A request line with a full URL is checked by the host of that URL, which replaces the header. This stops a site that points its own domain at `127.0.0.1`: for the browser its requests are same-origin, so a `GET` carries no `Origin` and the page could read the answer. The proxy listens only on `127.0.0.1`, so a client that reaches it through another name, such as an entry in the hosts file or `host.docker.internal`, has to send one of those three hosts.
 
 | `Origin` | Result |
 |---|---|
 | None (Claude Code, curl, SDKs) | Served, without CORS headers |
 | `app://localhost` (Claude Desktop) | Served |
-| `http` or `https` on `localhost`, `127.0.0.1` or `[::1]`, any port | Served |
+| `http` or `https` on `localhost`, `127.0.0.1` or `[::1]`, with a port from 1 to 65535 or none | Served |
 | Anything else, `null` included | `403` with a `permission_error` that names the origin, without CORS headers |
 
-In both headers the host is compared whole, so `localhost.evil.example` is refused. The check covers a `POST` that the browser sends without a preflight.
+In both headers the host is compared whole, so `localhost.evil.example` is refused, and so are other spellings of the same address (`127.1`, `localhost.`). When a request has several `Origin` headers, all of them must be allowed. The `403` and its log line quote the refused value with control characters escaped, cut to 200 bytes. The check covers a `POST` that the browser sends without a preflight.
 
 For an allowed origin, answers carry `Access-Control-Allow-Origin` with that origin and `Vary: Origin`. This applies to `/v1/messages`, `/v1/messages/count_tokens`, `/v1/models`, `/credits`, `/credits/history` and `/resolve`, successes and errors, with and without streaming, including the ones given before Kiro is asked. `/agents`, `/health` and `/dashboard` send no CORS headers. In Anthropic direct mode the CORS headers of Anthropic's answer are replaced by the proxy's.
 
 `OPTIONS` gets a `204` on `/v1/messages` and `/v1/messages/count_tokens` (`POST, OPTIONS`) and on `/v1/models` (`GET, OPTIONS`). It allows the headers named in `Access-Control-Request-Headers`, or `content-type`, `authorization`, `x-api-key`, `anthropic-version` and `anthropic-beta` when it names none.
+
+The local server that waits for the browser during an Enterprise login makes the same check, so another site cannot end a login in progress. The browser comes back to it with a plain `GET` to `127.0.0.1`, which passes.
 
 ### Beta headers and auto mode
 
