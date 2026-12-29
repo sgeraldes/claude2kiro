@@ -3,6 +3,8 @@ package main
 import (
 	"net/http"
 	"strings"
+
+	"github.com/sgeraldes/claude2kiro/internal/logtext"
 )
 
 // loggedHeaderLimit bounds, in bytes, what the log keeps of a header. The betas
@@ -25,9 +27,6 @@ const capabilitiesHeader = "X-Claude2Kiro-Capabilities"
 // loggedHeaders returns the headers of a request that its log line shows, as
 // name="value" fields, and "" when it has none of them. It is a list of what to
 // log, so a credential (Authorization, X-Api-Key) never gets there.
-//
-// The log viewer takes the first " | " of a line as the start of the body, so a
-// "|" inside a value is written as its Go escape.
 func loggedHeaders(r *http.Request) string {
 	header := func(name string) string { return strings.Join(r.Header.Values(name), ", ") }
 	var fields []string
@@ -41,8 +40,7 @@ func loggedHeaders(r *http.Request) string {
 		{"ua", header("User-Agent"), loggedHeaderLimit},
 	} {
 		if f.value != "" {
-			quoted := quoteCut(f.value, f.limit)
-			fields = append(fields, f.name+"="+strings.ReplaceAll(quoted, "|", `\x7c`))
+			fields = append(fields, f.name+"="+logtext.Field(f.value, f.limit))
 		}
 	}
 	return strings.Join(fields, " ")

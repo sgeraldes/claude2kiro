@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sgeraldes/claude2kiro/internal/logtext"
 	"github.com/sgeraldes/claude2kiro/internal/tui/logger"
 )
 
@@ -63,18 +64,10 @@ func isLoopbackHost(host string) bool {
 // refusedValueLimit bounds, in bytes, what the refusal repeats of a request.
 const refusedValueLimit = 200
 
+// quoteRefused quotes a value of the request for the refusal, cut to
+// refusedValueLimit and with whatever a terminal or a log would act on escaped.
 func quoteRefused(value string) string {
-	return quoteCut(value, refusedValueLimit)
-}
-
-// quoteCut quotes a value the sender chose, cut to limit bytes and with
-// whatever a terminal or a log would act on escaped.
-func quoteCut(value string, limit int) string {
-	short := cutBytes(value, limit)
-	if short != value {
-		return strconv.Quote(short) + "… (cut)"
-	}
-	return strconv.Quote(short)
+	return logtext.Quote(value, refusedValueLimit)
 }
 
 // guardLocal refuses, before any route runs, the requests a page of another

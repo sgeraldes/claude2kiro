@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -36,6 +37,7 @@ func TestLoggedHeaders(t *testing.T) {
 		{"cut on a rune", "", http.Header{"User-Agent": {long[1:] + "ñ"}}, `ua="` + long[1:] + `"… (cut)`},
 		{"control characters", "", http.Header{"User-Agent": {"a\"b\r\n[ERR]\x1b[31m"}}, `ua="a\"b\r\n[ERR]\x1b[31m"`},
 		{"body separator", "x | y", http.Header{"User-Agent": {"a | b"}}, `host="x \x7c y" ua="a \x7c b"`},
+		{"invalid UTF-8", "", http.Header{"User-Agent": {"a\xff\xc3b"}}, `ua="a\xff\xc3b"`},
 		{"credentials", "", http.Header{
 			"Authorization": {"Bearer secret"}, "X-Api-Key": {"secret"}, "Cookie": {"secret"}, "User-Agent": {"x"},
 		}, `ua="x"`},
@@ -94,6 +96,73 @@ func TestRequestLineShowsHeaders(t *testing.T) {
 	}
 }
 
+// A client cannot write another line of the log, nor a field of its own, through
+// the model or the session, and the log viewer reads back what it sent.
+func TestRequestLineCannotBeForged(t *testing.T) {
+	withToolSearch(t, true)
+	backend, _ := stepBackend(&bodyLog{}, answerWith(`{"content":"Hello"}`, `{"stopReason":"END_TURN"}`))
+	streamTestSetup(t, backend)
+	const forged = "\n[2026-12-29 10:00:00.000] [REQ] [000099] x POST /v1/messages ua=\"forged\" | {}"
+	for _, tc := range []struct{ name, model, user, session string }{
+		{"newline in the model", "a" + forged, "u_session_aaaa0001", "aaaa0001"},
+		{"field in the model", `m POST /v1/messages ua="forged"`, "u_session_aaaa0001", "aaaa0001"},
+		{"model with separators", `"] a | b: c`, "u_session_aaaa0001", "aaaa0001"},
+		{"session with separators", "m", "u_session_zz] | x: ", "z] | x: "},
+		{"newline in the session", "m", "u_session_a\n[26] bc", "\n[26] bc"},
+		{"session of half a rune", "m", "u_session_ñ1234567", "\xb11234567"},
+	} {
+		for _, path := range []string{"/v1/messages", countTokensPath} {
+			t.Run(tc.name+" "+path, func(t *testing.T) {
+				body, err := json.Marshal(map[string]any{
+					"model": tc.model, "max_tokens": 10, "metadata": map[string]any{"user_id": tc.user},
+					"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				lg := logger.NewLogger(50)
+				if err := lg.EnableFileLogging(t.TempDir()); err != nil {
+					t.Fatal(err)
+				}
+				req := proxyRequest(http.MethodPost, path, bytes.NewReader(body))
+				req.Header.Set("User-Agent", "real")
+				buildServerMux(lg).ServeHTTP(httptest.NewRecorder(), req)
+				file := lg.FilePath()
+				lg.DisableFileLogging()
+
+				back := logger.NewLogger(50)
+				if _, err := back.LoadFromFile(file); err != nil {
+					t.Fatal(err)
+				}
+				requests := 0
+				for _, e := range back.GetEntries() {
+					if e.Type == logger.LogTypeRes && e.SessionID != tc.session {
+						t.Errorf("response of session %q, want %q", e.SessionID, tc.session)
+					}
+					if e.Type != logger.LogTypeReq {
+						continue
+					}
+					requests++
+					if e.Model != tc.model || e.SessionID != tc.session || e.Path != path || e.Body != string(body) ||
+						e.Headers != `host="`+req.Host+`" ua="real"` {
+						t.Errorf("read back %+v", e)
+					}
+				}
+				if requests != 1 {
+					t.Errorf("the log has %d requests, want 1", requests)
+				}
+			})
+		}
+	}
+}
+
+// noProxy refuses every connection.
+type noProxy struct{}
+
+func (noProxy) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("no proxy in this test")
+}
+
 // scripts/medir-desktop-gateway.ps1 looks for this name in both places before it
 // measures anything.
 func TestRequestLogHeadersCapabilityIsDeclared(t *testing.T) {
@@ -108,6 +177,7 @@ func TestRequestLogHeadersCapabilityIsDeclared(t *testing.T) {
 	doctorHome(t, now.Add(2*time.Hour))
 	opts, _ := testDoctorOptions(now)
 	opts.Offline = true
+	opts.HealthClient = &http.Client{Transport: noProxy{}} // not one running on this machine
 	var js bytes.Buffer
 	if err := diagnostics.RenderJSON(&js, collectDoctorReport(opts)); err != nil {
 		t.Fatal(err)

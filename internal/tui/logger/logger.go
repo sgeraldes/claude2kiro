@@ -21,6 +21,7 @@ import (
 
 	"github.com/sgeraldes/claude2kiro/internal/attachments"
 	"github.com/sgeraldes/claude2kiro/internal/config"
+	"github.com/sgeraldes/claude2kiro/internal/logtext"
 )
 
 // LogType categorizes log entries
@@ -220,7 +221,12 @@ func (e LogEntry) Format(maxWidth int) string {
 	)
 }
 
-// FormatPlain returns a plain text formatted log entry (for file logging)
+// loggedNameLimit bounds, in bytes, a model or a session in a line of the file.
+const loggedNameLimit = 300
+
+// FormatPlain returns a plain text formatted log entry (for file logging). The
+// client chooses the session and the model, so they are quoted: nothing in them
+// can start another line or pass for another field.
 func (e LogEntry) FormatPlain() string {
 	timestamp := e.Timestamp.Format("2006-01-02 15:04:05.000")
 
@@ -228,7 +234,7 @@ func (e LogEntry) FormatPlain() string {
 	var idPrefix string
 	if (e.Type == LogTypeReq || e.Type == LogTypeRes || e.Type == LogTypeCmp) && (e.SessionID != "" || e.RequestID != "") {
 		if e.SessionID != "" && e.RequestID != "" {
-			idPrefix = fmt.Sprintf("[%s:%s] ", e.SessionID, e.RequestID)
+			idPrefix = fmt.Sprintf("[%s:%s] ", logtext.Field(e.SessionID, loggedNameLimit), e.RequestID)
 		} else if e.RequestID != "" {
 			idPrefix = fmt.Sprintf("[%s] ", e.RequestID)
 		}
@@ -237,7 +243,7 @@ func (e LogEntry) FormatPlain() string {
 	var details string
 	switch e.Type {
 	case LogTypeReq:
-		details = fmt.Sprintf("%s%s %s %s", idPrefix, e.Model, e.Method, e.Path)
+		details = fmt.Sprintf("%s%s %s %s", idPrefix, logtext.Field(e.Model, loggedNameLimit), e.Method, e.Path)
 		if e.Headers != "" {
 			details += " " + e.Headers
 		}
@@ -1742,11 +1748,10 @@ func reconstructDelta(body string, prior map[string]string) (string, bool) {
 var (
 	// Main log line pattern: [timestamp] [TYPE] details
 	logLinePattern = regexp.MustCompile(`^\[([^\]]+)\] \[([A-Z]{3})\] (.*)$`)
-	// Session:RequestID pattern: [session:reqid]. The session stops at a "]", or
-	// a line with only a request ID would take one from the rest of the line
-	sessionReqPattern = regexp.MustCompile(`^\[([^:\]]+):([^\]]+)\] (.*)$`)
-	// RequestID only pattern: [reqid]
-	reqOnlyPattern = regexp.MustCompile(`^\[([^\]]+)\] (.*)$`)
+	// ID prefix: [session:reqid] or [reqid]. It is the form of older logs for a
+	// session, which is quoted now. The session stops at a "]", or a line with
+	// only a request ID would take one from the rest of the line
+	idPrefixPattern = regexp.MustCompile(`^\[(?:([^:\]]+):)?([^\]]+)\] (.*)$`)
 	// Response details: status path (duration)
 	responsePattern = regexp.MustCompile(`^(\d+) ([^ ]+) \(([^)]+)\)$`)
 )
@@ -1862,56 +1867,46 @@ func deriveSeqNumFromRequestID(requestID string) int {
 	return 0
 }
 
-// parseRequestDetails parses request-specific details
-func parseRequestDetails(entry *LogEntry, details string) {
+// parseIDPrefix takes the session and the request ID from the start of details
+// and returns what follows them.
+func parseIDPrefix(entry *LogEntry, details string) string {
 	remaining := details
-
-	// Check for [session:reqid] or [reqid] prefix
-	if matches := sessionReqPattern.FindStringSubmatch(remaining); matches != nil {
-		entry.SessionID = matches[1]
+	if quoted, ok := strings.CutPrefix(details, `["`); ok {
+		if session, rest, ok := logtext.ReadField(`"` + quoted); ok && strings.HasPrefix(rest, ":") {
+			entry.SessionID = session
+			remaining = "[" + rest[1:]
+		}
+	}
+	if matches := idPrefixPattern.FindStringSubmatch(remaining); matches != nil {
+		if matches[1] != "" {
+			entry.SessionID = matches[1]
+		}
 		entry.RequestID = matches[2]
 		remaining = matches[3]
-	} else if matches := reqOnlyPattern.FindStringSubmatch(remaining); matches != nil {
-		entry.RequestID = matches[1]
-		remaining = matches[2]
 	}
-
-	// Derive SeqNum from RequestID for display (for entries loaded from file)
+	// Entries loaded from a file get their display number from the request ID
 	entry.SeqNum = deriveSeqNumFromRequestID(entry.RequestID)
+	return remaining
+}
 
-	// Parse: model method path [headers]
-	parts := strings.SplitN(remaining, " ", 3)
-	if len(parts) >= 1 {
-		entry.Model = parts[0]
+// parseRequestDetails parses request-specific details
+func parseRequestDetails(entry *LogEntry, details string) {
+	// Parse: model method path [headers]. Older logs have the model unquoted
+	model, rest, quoted := logtext.ReadField(parseIDPrefix(entry, details))
+	if quoted {
+		rest = strings.TrimPrefix(rest, " ")
+	} else {
+		model, rest, _ = strings.Cut(rest, " ")
 	}
-	if len(parts) >= 2 {
-		entry.Method = parts[1]
-	}
-	if len(parts) >= 3 {
-		entry.Path, entry.Headers, _ = strings.Cut(parts[2], " ")
-	}
+	entry.Model = model
+	entry.Method, rest, _ = strings.Cut(rest, " ")
+	entry.Path, entry.Headers, _ = strings.Cut(rest, " ")
 }
 
 // parseResponseDetails parses response-specific details
 func parseResponseDetails(entry *LogEntry, details string) {
-	remaining := details
-
-	// Check for [session:reqid] or [reqid] prefix
-	if matches := sessionReqPattern.FindStringSubmatch(remaining); matches != nil {
-		entry.SessionID = matches[1]
-		entry.RequestID = matches[2]
-		// Derive SeqNum from RequestID for display
-		entry.SeqNum = deriveSeqNumFromRequestID(entry.RequestID)
-		remaining = matches[3]
-	} else if matches := reqOnlyPattern.FindStringSubmatch(remaining); matches != nil {
-		entry.RequestID = matches[1]
-		// Derive SeqNum from RequestID for display
-		entry.SeqNum = deriveSeqNumFromRequestID(entry.RequestID)
-		remaining = matches[2]
-	}
-
 	// Parse: status path (duration)
-	if matches := responsePattern.FindStringSubmatch(remaining); matches != nil {
+	if matches := responsePattern.FindStringSubmatch(parseIDPrefix(entry, details)); matches != nil {
 		entry.Status, _ = strconv.Atoi(matches[1])
 		entry.Path = matches[2]
 		entry.Duration, _ = time.ParseDuration(matches[3])
@@ -1920,25 +1915,8 @@ func parseResponseDetails(entry *LogEntry, details string) {
 
 // parseComparisonDetails parses comparison-specific details
 func parseComparisonDetails(entry *LogEntry, details string) {
-	remaining := details
-
-	// Check for [session:reqid] or [reqid] prefix
-	if matches := sessionReqPattern.FindStringSubmatch(remaining); matches != nil {
-		entry.SessionID = matches[1]
-		entry.RequestID = matches[2]
-		// Derive SeqNum from RequestID for display
-		entry.SeqNum = deriveSeqNumFromRequestID(entry.RequestID)
-		remaining = matches[3]
-	} else if matches := reqOnlyPattern.FindStringSubmatch(remaining); matches != nil {
-		entry.RequestID = matches[1]
-		// Derive SeqNum from RequestID for display
-		entry.SeqNum = deriveSeqNumFromRequestID(entry.RequestID)
-		remaining = matches[2]
-	}
-
-	// The rest is the message
-	entry.Preview = remaining
-	entry.Body = remaining
+	entry.Preview = parseIDPrefix(entry, details)
+	entry.Body = entry.Preview
 }
 
 // GetUniqueSessions returns a list of unique session IDs from the log entries

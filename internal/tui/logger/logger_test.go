@@ -405,3 +405,21 @@ func TestRequestHeadersRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// Logs written before the session and the model were quoted still load.
+func TestOldAndNewLinesParseTheSame(t *testing.T) {
+	const ts = "[2026-12-29 10:00:00.000] "
+	for _, lines := range [][2]string{
+		{`[REQ] [aaaa0001:00000a] auto POST /v1/messages | {}`, `[REQ] ["aaaa0001":00000a] "auto" POST /v1/messages | {}`},
+		{`[REQ] [00000a] auto POST /v1/messages ua="x: [y] z" | {}`, `[REQ] [00000a] "auto" POST /v1/messages ua="x: [y] z" | {}`},
+		{`[REQ] [00000a]  POST /v1/messages | {}`, `[REQ] [00000a] "" POST /v1/messages | {}`},
+		{`[RES] [aaaa0001:00000a] 200 /v1/messages (1.5s) | ok`, `[RES] ["aaaa0001":00000a] 200 /v1/messages (1.5s) | ok`},
+		{`[CMP] [aaaa0001:00000a] same`, `[CMP] ["aaaa0001":00000a] same`},
+	} {
+		before, ok1 := parsePlainLogLine(ts + lines[0])
+		after, ok2 := parsePlainLogLine(ts + lines[1])
+		if !ok1 || !ok2 || before != after || before.RequestID != "00000a" || before.SeqNum != 10 {
+			t.Errorf("%s\n%+v\n%s\n%+v", lines[0], before, lines[1], after)
+		}
+	}
+}

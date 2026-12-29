@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/sgeraldes/claude2kiro/internal/logtext"
 )
 
 // clientError is an error as the client gets it: the HTTP status, and the type
@@ -146,20 +147,8 @@ func clientDetail(body []byte) string {
 
 // cutDetail cuts s to clientDetailLimit and says so.
 func cutDetail(s string) string {
-	if short := cutBytes(s, clientDetailLimit); short != s {
+	if short := logtext.Cut(s, clientDetailLimit); short != s {
 		return short + "… (cut; the proxy's log has it all)"
 	}
 	return s
-}
-
-// cutBytes returns the first limit bytes of s, or fewer to end on a rune
-// boundary.
-func cutBytes(s string, limit int) string {
-	if len(s) <= limit {
-		return s
-	}
-	for limit > 0 && !utf8.RuneStart(s[limit]) {
-		limit--
-	}
-	return s[:limit]
 }
