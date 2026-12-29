@@ -125,6 +125,9 @@ func TestProxyEndToEnd_CatchesUnservableModelPreflight(t *testing.T) {
 		if rec.Code != http.StatusBadRequest || rec.Header().Get("Content-Type") != "application/json" || !json.Valid(rec.Body.Bytes()) {
 			t.Errorf("stream=%v: answer = %d %q, want a 400 with a JSON body; got:\n%s", stream, rec.Code, rec.Header().Get("Content-Type"), body)
 		}
+		if origin := rec.Header().Get("Access-Control-Allow-Origin"); origin != "*" {
+			t.Errorf("stream=%v: Access-Control-Allow-Origin = %q, want * so a browser client can read the error", stream, origin)
+		}
 		if got := loggedStatus(t, lg); got != http.StatusBadRequest {
 			t.Errorf("stream=%v: logged status = %d, want 400", stream, got)
 		}

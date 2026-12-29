@@ -834,11 +834,9 @@ func modelUnavailableMessage(requested, kiroID string) string {
 // writeModelUnavailable responds to a request whose model Kiro can't serve,
 // without contacting the backend, and returns the HTTP status written (for
 // response logging). Nothing was sent before it, so a streaming request gets
-// the same plain 400 as a non-streaming one.
-func writeModelUnavailable(w http.ResponseWriter, stream bool, message string) int {
-	if stream {
-		w.Header().Set("Access-Control-Allow-Origin", "*") // as on every streaming answer
-	}
+// the same plain 400 as a non-streaming one, readable by a browser client.
+func writeModelUnavailable(w http.ResponseWriter, message string) int {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusBadRequest)
 	_ = json.NewEncoder(w).Encode(nonRetryableError(message))
@@ -4424,7 +4422,7 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 		kiroModel := getKiroModelID(anthropicReq.Model)
 		if !modelServable(kiroModel) {
 			lg.LogError(fmt.Sprintf("Model %q (resolved to %q) is not in this account's live catalog — catching pre-flight", anthropicReq.Model, kiroModel))
-			status := writeModelUnavailable(w, anthropicReq.Stream, modelUnavailableMessage(anthropicReq.Model, kiroModel))
+			status := writeModelUnavailable(w, modelUnavailableMessage(anthropicReq.Model, kiroModel))
 			lg.LogResponse(status, r.URL.Path, time.Since(startTime), "", sessionID, fullUUID, reqResult.RequestID, reqResult.SeqNum)
 			return
 		}
