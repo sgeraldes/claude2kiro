@@ -434,7 +434,10 @@ If a check fails, it stops without changes:
   it where the selector does: `CLAUDE2KIRO_EXE` if it is a file,
   `%USERPROFILE%\.local\bin\claude2kiro-proxy.exe`, and the absolute folders of `PATH`. The
   message names the binary it inspected. If there is none, or it is too old, the message
-  has the command that builds and installs the one from `main`.
+  has the command that builds and installs the one from `main`. That command needs `git` and
+  `go`. It builds in a new clone in the temp folder, which you can delete afterwards, and
+  keeps the old binary next to the new one. If the binary does not answer in 30 seconds, the
+  message asks you to run the script again.
 - The proxy that already answers on the profile's port, if any, declares it too, because
   the selector would use that one. If it is too old, the message names the port. Whoever
   started it has to stop it: the script does not stop processes.
@@ -457,7 +460,8 @@ pwsh -File scripts\medir-desktop-gateway.ps1                 # the measurement
 The script never closes Desktop: it asks you to quit it from the tray and waits. If you
 stop it with `Ctrl+C` after the profile changed, it goes back to the previous one and saves
 the answers so far. Desktop has to be closed for that, so it asks again; `Q` stops the
-wait, and the script shows the command to go back by hand. Closing the console window ends
+wait, and the script shows the command to go back by hand. While the selector goes back,
+`Ctrl+C` does nothing, and the script says so. Closing the console window ends
 the script without going back, so it also shows that command before it changes the profile.
 
 The script stops waiting for the selector after 180 seconds when it changes the profile, and
@@ -474,7 +478,8 @@ Do not share that folder. All the proxies on the machine write to the same log, 
 `proxy.log` has the full conversations of every session that used Kiro meanwhile, with
 what those sessions read from files and commands. `ua=` does not tell them apart safely:
 the Code tab of Desktop runs Claude Code too. In the two files taken from Desktop's log,
-the script hides the values of key and token fields and whatever looks like a token.
+the script hides the values of key and token fields, the values of header lists, the user
+and password of a URL, and whatever looks like a token.
 
 To run the tests of the script, which CI also runs on Windows:
 

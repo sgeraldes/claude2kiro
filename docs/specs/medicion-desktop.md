@@ -61,13 +61,17 @@ Pasos:
    exista. También que declare `request-log-headers` el proxy que levantaría el selector, y el que ya
    responda en el puerto del perfil, si hay uno, porque el selector usaría ese. El binario se busca
    con las reglas del selector: `CLAUDE2KIRO_EXE` si es un archivo, `%USERPROFILE%\.local\bin` y las
-   carpetas absolutas del `PATH`, con o sin comillas. El mensaje dice cuál se revisó. Con
+   carpetas absolutas del `PATH`, con o sin comillas. El mensaje dice cuál se revisó.
+   Si el proxy es viejo o falta, da un comando que compila `main` en un clon nuevo dentro de la
+   carpeta temporal y cambia el binario en una sola operación, con el anterior guardado al lado. No
+   toca el repositorio de quien lo corre. Si el proxy no contesta, pide volver a correr el script. Con
    `-SoloVerificar` termina acá con el resultado. Si algo falla, dice qué y cómo se arregla, y
    termina sin cambios.
 2. Pedir que se cierre Desktop con Quit desde la bandeja y esperar a que no quede ningún
    `claude.exe` bajo `WindowsApps\Claude_`. El script nunca cierra ni mata procesos. Mientras espera,
    muestra cuántos quedan. `Ctrl+C` termina sin cambios. Si hay procesos `claude` cuya ruta no se
-   puede leer, dice cuántos: el selector los cuenta como abiertos.
+   puede leer, dice cuántos: el selector los cuenta como abiertos (`desktopAbiertoReal`, en su
+   `src/sistema.c`) y con Desktop abierto no cambia de perfil.
 3. Mostrar el comando exacto para volver a mano, por si la consola se cierra, y correr
    `claude-perfil.exe --switch <PerfilKiro>`. Si devuelve error, mostrar su salida y leer `--status`:
    si el perfil sigue siendo el de antes, terminar sin cambios; si no, seguir en el paso 8.
@@ -92,10 +96,12 @@ Pasos:
 
 El paso 8 corre siempre que el paso 3 haya cambiado el perfil, también si algo falla o se interrumpe
 entre el 4 y el 7 (`try`/`finally`). Si el paso 8 falla, el script lo dice en rojo con el comando
-exacto para repetirlo a mano.
+exacto para repetirlo a mano. Mientras el selector vuelve al perfil, `Ctrl+C` no hace nada, y el
+script lo avisa.
 
 Cada llamada a un programa tiene un plazo, que se ve correr en pantalla: 180 s para `--switch` y 30 s
-para `--status` y para `doctor`. Al vencer, el script deja de esperar y no detiene nada. Si venció un
+para `--status` y para `doctor`. Al vencer, el script deja de esperar y no detiene nada. Si el selector no arranca, lo dice y termina sin
+cambios. Si venció un
 `--switch`, dice que el perfil puede ser cualquiera de los dos, muestra el comando que lee el estado y
 el que vuelve, y no lanza otro cambio encima del que puede seguir corriendo.
 
@@ -106,8 +112,8 @@ Los archivos guardados tienen conversaciones completas, también las de otras se
 en ese rato. No se filtran por `ua=` porque la pestaña Code de Desktop también corre Claude Code y ese
 valor no alcanza para separarlas. Quedan en la carpeta del usuario y no se suben a ningún lado. Lo
 dicen la primera línea de `resultado.md` y el mensaje final. En los dos archivos que salen del log de
-Desktop se ocultan, antes de escribirlos, los valores de los campos de claves y lo que tenga forma de
-token.
+Desktop se ocultan, antes de escribirlos, los valores de los campos de claves, los de las listas de
+cabeceras, el usuario y la clave de una URL y lo que tenga forma de token.
 
 ### Lista de comprobaciones
 
@@ -138,13 +144,13 @@ token.
   control citados, sin cabeceras, y que una cabecera de autenticación no aparece.
 - B: el script separa la lógica en funciones y trae un modo de prueba, `-Simulado`, que usa
   funciones falsas para el selector, para abrir Desktop, para saber si está abierto y para leer
-  respuestas, y carpetas temporales para los logs. `scripts/medir-desktop-gateway.Tests.ps1` (Pester
-  si está instalado; si no, un script que termina con código distinto de cero al fallar) cubre: la
+  respuestas, y carpetas temporales para los logs. `scripts/medir-desktop-gateway.Tests.ps1`, un
+  script con sus propias comprobaciones que termina con código 1 si alguna falla, cubre: la
   verificación que falla, el `--switch` que falla sin cambios, el recorrido completo con sus siete
   archivos, la vuelta al perfil cuando una comprobación lanza error, y el resumen del proxy contra un
   log de ejemplo. También un `--switch` que falla con el perfil ya cambiado, uno que no contesta, uno
-  interrumpido con `Ctrl+C`, la búsqueda del binario, el comando de instalar con un apóstrofo en la
-  ruta y las credenciales ocultas. CI las corre en Windows.
+  interrumpido con `Ctrl+C`, la búsqueda del binario, los comandos que muestra con comillas y otros
+  signos en la ruta, y las credenciales ocultas. CI las corre en Windows.
 - `go test ./... -count=1`, `go vet ./...` y `gofmt -l .` limpios.
 
 ## Documentación
