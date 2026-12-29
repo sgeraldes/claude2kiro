@@ -389,6 +389,69 @@ result, and Claude Code checks the actions itself for the rest of the session.
 According to Anthropic's documentation that local check ends on 2027-02-16; from
 then on, actions that need a review wait for your approval or are refused.
 
+### Cabeceras en el log de pedidos
+
+El log del proxy (`~/.claude2kiro/logs/<fecha>.log`) tiene una línea `[REQ]` por cada
+pedido a `/v1/messages` y a `/v1/messages/count_tokens`. Después de la ruta y antes
+del cuerpo, esa línea muestra tres cabeceras del pedido:
+
+| Campo | Cabecera |
+|---|---|
+| `beta=` | `anthropic-beta` |
+| `origin=` | `Origin` |
+| `ua=` | `User-Agent` |
+
+```text
+[2026-12-29 10:00:01.000] [REQ] [aaaa0001:000001] auto POST /v1/messages beta="per-turn-control-2026-07-01" origin="app://localhost" ua="..." | @size:80@{"model":...
+```
+
+Una cabecera que no vino no aparece. Cada valor va entre comillas, con los
+caracteres de control y la barra vertical escapados (`\n`, `\x7c`). Si pasa de 300 bytes
+se corta y lleva `… (cut)` al final. Las cabeceras con credenciales, `authorization` y
+`x-api-key`, nunca se registran. El detalle de un pedido en la TUI muestra los mismos
+campos en `Headers`.
+
+### Medir Claude Desktop en modo gateway
+
+`scripts/medir-desktop-gateway.ps1` pasa Claude Desktop al perfil de Kiro, guía una
+lista de 18 comprobaciones, guarda las respuestas con los logs de Desktop y del proxy, y
+vuelve al perfil de antes. Necesita Windows, PowerShell 7, el selector
+`claude-perfil.exe` y un proxy instalado que ya registre las cabeceras de la sección
+anterior. La spec es [medicion-desktop.md](specs/medicion-desktop.md).
+
+Corrélo desde una consola propia. Hay que cerrar Desktop, y eso corta las sesiones que
+viven adentro.
+
+```powershell
+pwsh -File scripts\medir-desktop-gateway.ps1 -SoloVerificar  # revisa que esté todo listo, sin cambios
+pwsh -File scripts\medir-desktop-gateway.ps1 -Simulado       # recorre los pasos sin tocar nada real
+pwsh -File scripts\medir-desktop-gateway.ps1                 # la medición
+```
+
+| Parámetro | Por defecto | Para qué |
+|---|---|---|
+| `-PerfilKiro` | `kiro-default` | Perfil que se mide |
+| `-PerfilVuelta` | el perfil activo al empezar | Perfil al que se vuelve |
+| `-Salida` | `%USERPROFILE%\.claude2kiro\mediciones\<aaaa-mm-dd-hhmm>` | Carpeta de los resultados |
+
+El script nunca cierra Desktop: pide que lo cierres con Quit desde la bandeja y espera.
+Si se interrumpe con `Ctrl+C` después de cambiar el perfil, vuelve al de antes y guarda
+lo que se haya respondido. Para eso Desktop tiene que estar cerrado, así que lo vuelve a
+pedir; con `Q` se deja de esperar, y el script muestra el comando para volver a mano.
+Cerrar la ventana de la consola lo corta sin esa vuelta: el comando también aparece
+apenas cambia el perfil.
+
+La carpeta de resultados tiene `resultado.md`, con la tabla de respuestas,
+`proxy-resumen.txt`, con las cabeceras y los rechazos contados, los tramos de log y el
+estado del selector antes y después. Los logs tienen pedidos completos, con contenido de
+conversaciones: no los subas ni los compartas.
+
+El log del proxy es de todos los proxies de la máquina. Mientras dura la medición, los
+pedidos de otras sesiones de Kiro quedan en el mismo tramo, y `ua=` dice qué programa hizo
+cada uno.
+
+Las pruebas del script corren con `pwsh -File scripts\medir-desktop-gateway.Tests.ps1`.
+
 ## Troubleshooting
 
 ### `claude2kiro doctor`
