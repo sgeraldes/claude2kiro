@@ -100,10 +100,10 @@ exacto para repetirlo a mano. Mientras el selector vuelve al perfil, `Ctrl+C` no
 script lo avisa.
 
 Cada llamada a un programa tiene un plazo, que se ve correr en pantalla: 180 s para `--switch` y 30 s
-para `--status` y para `doctor`. Al vencer, el script deja de esperar y no detiene nada. Si el selector no arranca, lo dice y termina sin
-cambios. Si venció un
+para `--status` y para `doctor`. Al vencer, el script deja de esperar y no detiene nada. Si venció un
 `--switch`, dice que el perfil puede ser cualquiera de los dos, muestra el comando que lee el estado y
-el que vuelve, y no lanza otro cambio encima del que puede seguir corriendo.
+el que vuelve, y no lanza otro cambio encima del que puede seguir corriendo. Si el selector no arranca
+en el paso 3, el script lo dice y termina sin cambios.
 
 El proxy que levantó el selector queda corriendo: es el comportamiento normal del selector y lo usan
 las sesiones de Kiro.
