@@ -44,3 +44,14 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.16.0
+
+  windows-scripts:
+    name: Windows script tests
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Test the Claude Desktop measurement script
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/medir-desktop-gateway.Tests.ps1
