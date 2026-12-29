@@ -832,29 +832,16 @@ func modelUnavailableMessage(requested, kiroID string) string {
 }
 
 // writeModelUnavailable responds to a request whose model Kiro can't serve,
-// without contacting the backend. It matches the client's stream/non-stream
-// expectation and returns the HTTP status written (for response logging).
+// without contacting the backend, and returns the HTTP status written (for
+// response logging). Nothing was sent before it, so a streaming request gets
+// the same plain 400 as a non-streaming one.
 func writeModelUnavailable(w http.ResponseWriter, stream bool, message string) int {
 	if stream {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("Connection", "keep-alive")
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		flusher, ok := w.(http.Flusher)
-		if !ok {
-			http.Error(w, "Streaming unsupported!", http.StatusInternalServerError)
-			return http.StatusInternalServerError
-		}
-		// SSE commits 200 up front; the non-retryable error rides in the stream.
-		sendNonRetryableErrorEvent(w, flusher, message)
-		return http.StatusOK
+		w.Header().Set("Access-Control-Allow-Origin", "*") // as on every streaming answer
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusBadRequest)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"type":  "error",
-		"error": map[string]any{"type": "invalid_request_error", "message": message},
-	})
+	_ = json.NewEncoder(w).Encode(nonRetryableError(message))
 	return http.StatusBadRequest
 }
 
@@ -4492,17 +4479,17 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 		// Handle streaming request
 		var responsePreview string
 		var capturedKiroEvents []CapturedSSEEvent
-		// Streaming always answers 200 (errors ride inside the SSE stream);
-		// the non-stream path reports the status it actually wrote so backend
-		// errors show up as such in the dashboard instead of a hardcoded 200.
-		responseStatus := http.StatusOK
+		// Both paths report the status they actually wrote, so errors show up
+		// as such in the dashboard. An error inside a stream that had already
+		// started is still a 200.
+		var responseStatus int
 		if anthropicReq.Stream {
 			// Pass capture slice if in comparison mode
 			var capture *[]CapturedSSEEvent
 			if cfg.Advanced.ComparisonMode {
 				capture = &capturedKiroEvents
 			}
-			responsePreview = handleStreamRequestCtx(r.Context(), w, anthropicReq, lg, sessionID, reqResult.RequestID, capture)
+			responsePreview, responseStatus = handleStreamRequestCtx(r.Context(), w, anthropicReq, lg, sessionID, reqResult.RequestID, capture)
 		} else {
 			responseStatus = handleNonStreamRequestCtx(r.Context(), w, anthropicReq, lg, sessionID, reqResult.RequestID)
 		}
@@ -4856,14 +4843,17 @@ func contextPctField(percentage float64, sent bool) string {
 }
 
 func handleStreamRequestWithLogger(w http.ResponseWriter, anthropicReq AnthropicRequest, lg *logger.Logger, sessionID, requestID string, capturedEvents *[]CapturedSSEEvent) string {
-	return handleStreamRequestCtx(context.Background(), w, anthropicReq, lg, sessionID, requestID, capturedEvents)
+	preview, _ := handleStreamRequestCtx(context.Background(), w, anthropicReq, lg, sessionID, requestID, capturedEvents)
+	return preview
 }
 
 // handleStreamRequestCtx answers a streaming request. Events are forwarded as
 // the backend produces them, the client gets a ping whenever the stream has
 // been silent for network.stream_keepalive_interval, and ctx (the client's request
-// context) cancels the backend request when the client goes away.
-func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropicReq AnthropicRequest, lg *logger.Logger, sessionID, requestID string, capturedEvents *[]CapturedSSEEvent) string {
+// context) cancels the backend request when the client goes away. It returns
+// the text of the answer and the HTTP status the client got, for the log:
+// statusClientClosedRequest when it left before anything was sent.
+func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropicReq AnthropicRequest, lg *logger.Logger, sessionID, requestID string, capturedEvents *[]CapturedSSEEvent) (string, int) {
 	// Set SSE headers
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -4872,7 +4862,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 
 	if _, ok := w.(http.Flusher); !ok {
 		http.Error(w, "Streaming unsupported!", http.StatusInternalServerError)
-		return ""
+		return "", http.StatusInternalServerError
 	}
 
 	// From here on every write goes through the keepalive writer, which also
@@ -4883,8 +4873,19 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 	defer cancelStream()
 	keepalive := newKeepaliveWriter(w, config.Get().Network.StreamKeepaliveInterval, cancelStream)
 	defer keepalive.stop()
-	w = keepalive
-	var flusher http.Flusher = keepalive
+
+	preview := streamAnswer(ctx, keepalive, anthropicReq, lg, sessionID, requestID, capturedEvents)
+	status := keepalive.sentStatus()
+	if status == 0 {
+		status = statusClientClosedRequest
+	}
+	return preview, status
+}
+
+// streamAnswer is handleStreamRequestCtx once the response writer is ready. It
+// returns the text of the answer.
+func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq AnthropicRequest, lg *logger.Logger, sessionID, requestID string, capturedEvents *[]CapturedSSEEvent) string {
+	var flusher http.Flusher = w
 
 	messageId := fmt.Sprintf("msg_%s", time.Now().Format("20060102150405"))
 
@@ -5063,7 +5064,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 					ferr = fmt.Errorf("identity switches exhausted after %d", switches)
 				}
 				lg.LogError(fmt.Sprintf("Credits exhausted convId=%s identity=%s reason=%s: %v", shortID(cwReq.ConversationState.ConversationId), profile.ActiveLabel(), reason, ferr))
-				sendNonRetryableErrorEvent(w, flusher, quotaExhaustedMessage(reason, ferr))
+				sendNonRetryableErrorEvent(w, quotaExhaustedMessage(reason, ferr))
 				return ""
 			}
 			switches++
@@ -5183,7 +5184,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 		if resp.StatusCode == 403 && isInvalidBearerToken(body) {
 			switch {
 			case lastRecoverErr != nil && strings.Contains(lastRecoverErr.Error(), "every configured identity is unavailable"):
-				sendNonRetryableErrorEvent(w, flusher, fmt.Sprintf("the backend rejected the bearer token and no identity is left: %v", lastRecoverErr))
+				sendNonRetryableErrorEvent(w, fmt.Sprintf("the backend rejected the bearer token and no identity is left: %v", lastRecoverErr))
 			case lastRecoverErr != nil:
 				sendErrorEvent(w, flusher, "error", fmt.Errorf("the backend rejected the bearer token and its recovery failed: %v", lastRecoverErr))
 			default:
@@ -5195,29 +5196,29 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 			// the Anthropic SDK auto-retries), hiding the real cause behind a
 			// generic "API Error". Surface it as non-retryable, in the words the
 			// client acts on.
-			sendNonRetryableErrorEvent(w, flusher, contextTooLongMessage(len(cwReqBody), inputLimit))
+			sendNonRetryableErrorEvent(w, contextTooLongMessage(len(cwReqBody), inputLimit))
 		} else if requestBodyInvalid {
 			// Schema-invalid requests are deterministic. Preserve Kiro's detail but
 			// classify the error as non-retryable so the client does not resend it.
-			sendNonRetryableErrorEvent(w, flusher, fmt.Sprintf(
+			sendNonRetryableErrorEvent(w, fmt.Sprintf(
 				"Kiro rejected the request body as invalid: %s", strings.TrimSpace(string(body))))
 		} else if signatureInvalid {
 			// Rejected even without reasoning (or again after the fallback):
 			// resending the same request cannot help.
-			sendNonRetryableErrorEvent(w, flusher, fmt.Sprintf(
+			sendNonRetryableErrorEvent(w, fmt.Sprintf(
 				"Kiro rejected a reasoning signature: %s", strings.TrimSpace(string(body))))
 		} else if invalidModel {
 			// Kiro does not serve this model id at all (backstop for when the
 			// pre-flight check couldn't run because the catalog was cold).
 			// Non-retryable, so the user sees the cause and the fix instead of a
 			// silent retry loop. Name the id the failed request actually carried.
-			sendNonRetryableErrorEvent(w, flusher, modelUnavailableMessage(
+			sendNonRetryableErrorEvent(w, modelUnavailableMessage(
 				anthropicReq.Model, cwReq.ConversationState.CurrentMessage.UserInputMessage.ModelId))
 		} else if resp.StatusCode == 403 {
 			// 403 with a valid token is access denial — most commonly a model
 			// this Kiro account/plan does not expose. Send a non-retryable
 			// error so Claude Code surfaces it instead of retrying forever.
-			sendNonRetryableErrorEvent(w, flusher, fmt.Sprintf(
+			sendNonRetryableErrorEvent(w, fmt.Sprintf(
 				"Kiro rejected model %q (resolved to %q): %s — this usually means the model is not available on your Kiro account/plan. Run 'claude2kiro models' to see your account's model list, then switch with /model <id>.",
 				anthropicReq.Model, getKiroModelID(anthropicReq.Model), strings.TrimSpace(string(body))))
 		} else {
@@ -5369,7 +5370,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 			if kind == interruptTruncated || recoveries >= maxRecoveries || isBackendIdleCut(readErr, silence, cfg.Network.BackendIdleCutAfter) {
 				// Resending as it is cannot help (an idle cut is cut again):
 				// an error the client does not resend, as without streaming.
-				sendNonRetryableErrorEvent(w, flusher, interruptionErrorMessage(kind, silence, recoveries))
+				sendNonRetryableErrorEvent(w, interruptionErrorMessage(kind, silence, recoveries))
 			} else {
 				sendErrorEvent(w, flusher, "error", fmt.Errorf("CodeWhisperer Error: the response was interrupted (%s): %v", cause, readErr))
 			}
@@ -5414,7 +5415,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 			}
 			lg.LogError(fmt.Sprintf("Recovery request convId=%s failed: %v", convID, err))
 			if errors.Is(err, errContextTooLong) {
-				sendNonRetryableErrorEvent(w, flusher, contextTooLongMessage(len(cwReqBody), inputLimit))
+				sendNonRetryableErrorEvent(w, contextTooLongMessage(len(cwReqBody), inputLimit))
 				return ""
 			}
 			sendErrorEvent(w, flusher, "error", fmt.Errorf("CodeWhisperer Error on the request that recovers an interrupted response: %v", err))
@@ -8615,19 +8616,29 @@ func retryBackoff(attempt int) time.Duration {
 	return backoff/2 + time.Duration(cryptoRandIntn(half+1))
 }
 
-// sendNonRetryableErrorEvent emits an Anthropic error event typed
-// invalid_request_error so the client shows it to the user. sendErrorEvent
-// uses overloaded_error, which the Anthropic SDK auto-retries — correct for
+// nonRetryableError is the Anthropic error envelope typed
+// invalid_request_error, which the client shows to the user. sendErrorEvent
+// uses overloaded_error, which the Anthropic SDK auto-retries: correct for
 // transient failures, wrong for permanent ones like an unavailable model.
-func sendNonRetryableErrorEvent(w http.ResponseWriter, flusher http.Flusher, message string) {
-	errorResp := map[string]any{
+func nonRetryableError(message string) map[string]any {
+	return map[string]any{
 		"type": "error",
 		"error": map[string]any{
 			"type":    "invalid_request_error",
 			"message": message,
 		},
 	}
-	sendSSEEvent(w, flusher, "error", errorResp, nil)
+}
+
+// sendNonRetryableErrorEvent ends a streaming request with nonRetryableError: as an
+// HTTP 400, like Anthropic's own API, when nothing has been sent yet, and as an
+// SSE event once the stream has started.
+func sendNonRetryableErrorEvent(w *keepaliveWriter, message string) {
+	envelope := nonRetryableError(message)
+	if body, err := jsonStr.Marshal(envelope); err == nil && w.writeError(http.StatusBadRequest, body) {
+		return
+	}
+	sendSSEEvent(w, w, "error", envelope, nil)
 }
 
 func sendErrorEvent(w http.ResponseWriter, flusher http.Flusher, message string, err error) {

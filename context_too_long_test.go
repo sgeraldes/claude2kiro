@@ -88,9 +88,15 @@ func TestContextTooLongErrorIsWhatClaudeCodeExpects(t *testing.T) {
 				log, lg := setup(t), logger.NewLogger(50)
 				rec := newLiveRecorder()
 				handleStreamRequestWithLogger(rec, testRequest(), lg, "sess", "req", nil)
-				_, data, found := strings.Cut(rec.String(), "event: error\ndata: ")
-				if !found {
-					t.Fatalf("no error event; body:\n%s", rec.String())
+				// The first request is rejected before the stream starts: the
+				// body is the envelope alone. A recovery request is rejected
+				// with the stream open.
+				data := rec.String()
+				if len(steps) > 1 {
+					var found bool
+					if _, data, found = strings.Cut(data, "event: error\ndata: "); !found {
+						t.Fatalf("no error event; body:\n%s", rec.String())
+					}
 				}
 				check(t, []byte(strings.TrimSpace(data)), log, lg)
 			})

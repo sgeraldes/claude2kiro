@@ -95,9 +95,9 @@ func TestProxyEndToEnd_CatchesUnservableModelPreflight(t *testing.T) {
 	defer backend.Close()
 	stubEndpoint(t, backend.URL+"/generateAssistantResponse")
 
-	mux := buildServerMux(logger.NewLogger(10))
-
 	for _, stream := range []bool{true, false} {
+		lg := logger.NewLogger(10)
+		mux := buildServerMux(lg)
 		reqBody, _ := json.Marshal(AnthropicRequest{
 			Model:     "claude-fable-5",
 			MaxTokens: 64,
@@ -121,8 +121,12 @@ func TestProxyEndToEnd_CatchesUnservableModelPreflight(t *testing.T) {
 		if !strings.Contains(body, "claude-opus-4.8") || !strings.Contains(body, "/model auto") {
 			t.Errorf("stream=%v: error should list available models and mention /model auto; got:\n%s", stream, body)
 		}
-		if !stream && rec.Code != http.StatusBadRequest {
-			t.Errorf("non-stream unservable model status = %d, want 400", rec.Code)
+		// Nothing was sent before the error, so both paths answer a plain 400.
+		if rec.Code != http.StatusBadRequest || rec.Header().Get("Content-Type") != "application/json" || !json.Valid(rec.Body.Bytes()) {
+			t.Errorf("stream=%v: answer = %d %q, want a 400 with a JSON body; got:\n%s", stream, rec.Code, rec.Header().Get("Content-Type"), body)
+		}
+		if got := loggedStatus(t, lg); got != http.StatusBadRequest {
+			t.Errorf("stream=%v: logged status = %d, want 400", stream, got)
 		}
 	}
 
