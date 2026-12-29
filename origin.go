@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/sgeraldes/claude2kiro/internal/tui/logger"
@@ -40,17 +42,35 @@ func isLocalOrigin(origin string) bool {
 }
 
 // isLoopbackHost reports whether host, with a port or without one, is a name
-// of this machine's loopback, the only address the proxy listens on. The colons
-// inside the brackets of an IPv6 address are not the port's.
+// of this machine's loopback, the only address the proxy listens on. A port has
+// to be a number from 1 to 65535.
 func isLoopbackHost(host string) bool {
-	if i := strings.LastIndexByte(host, ':'); i > strings.LastIndexByte(host, ']') {
-		host = host[:i]
+	if _, port, err := net.SplitHostPort(host); err == nil {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return false
+		}
+		// Not the name SplitHostPort gives, which has lost its brackets:
+		// [localhost]:80 is not a host.
+		host = strings.TrimSuffix(host, ":"+port)
 	}
 	switch strings.ToLower(host) {
 	case "localhost", "127.0.0.1", "[::1]":
 		return true
 	}
 	return false
+}
+
+// refusedValueLimit bounds, in bytes, what the refusal repeats of a request.
+const refusedValueLimit = 200
+
+// quoteRefused quotes a value the sender chose, cut to refusedValueLimit and
+// with whatever a terminal or a log would act on escaped.
+func quoteRefused(value string) string {
+	short := cutBytes(value, refusedValueLimit)
+	if short != value {
+		return strconv.Quote(short) + "… (cut)"
+	}
+	return strconv.Quote(short)
 }
 
 // guardLocal refuses, before any route runs, the requests a page of another
@@ -61,19 +81,23 @@ func isLoopbackHost(host string) bool {
 //   - with that site's Host, when it points its own domain at 127.0.0.1. For the
 //     browser those are same-origin, so a GET carries no Origin and the page can
 //     read the answer.
+//
+// lg can be nil: the login callback has no log.
 func guardLocal(next http.Handler, lg *logger.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var message string
 		switch {
 		case !isLoopbackHost(r.Host):
-			message = fmt.Sprintf("Requests to the host %q are not allowed; use localhost or 127.0.0.1", r.Host)
+			message = fmt.Sprintf("Requests to the host %s are not allowed; use localhost or 127.0.0.1", quoteRefused(r.Host))
 		case !allowedOrigin(r):
-			message = fmt.Sprintf("Requests from the origin %s are not allowed", strings.Join(r.Header.Values("Origin"), ", "))
+			message = fmt.Sprintf("Requests from the origin %s are not allowed", quoteRefused(strings.Join(r.Header.Values("Origin"), ", ")))
 		default:
 			next.ServeHTTP(w, r)
 			return
 		}
-		lg.LogError(fmt.Sprintf("%s (%s %s)", message, r.Method, r.URL.Path))
+		if lg != nil {
+			lg.LogError(fmt.Sprintf("%s (%s)", message, quoteRefused(r.Method+" "+r.URL.Path)))
+		}
 		writeNonStreamError(w, lg, http.StatusForbidden, "permission_error", message)
 	})
 }
@@ -104,8 +128,10 @@ func answerPreflight(w http.ResponseWriter, r *http.Request, methods string) {
 
 // copyUpstreamHeaders copies the headers of an Anthropic response, except its
 // CORS headers: who may read an answer of this proxy is decided by allowOrigin.
+// Only a map that did not come from net/http can have names in another case.
 func copyUpstreamHeaders(dst, src http.Header) {
 	for name, values := range src {
+		name = http.CanonicalHeaderKey(name)
 		switch {
 		case strings.HasPrefix(name, "Access-Control-"):
 		case name == "Vary":

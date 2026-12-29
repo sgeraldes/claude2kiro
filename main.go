@@ -7294,7 +7294,9 @@ func loginDeliverer(o *loginOutcome, codeChan chan<- string) func(string) {
 }
 
 // loginCallbackHandler takes the browser back from the login page: it gives the
-// authorization code to deliver, or the reason there is none to fail.
+// authorization code to deliver, or the reason there is none to fail. The guard
+// keeps another site from ending the login with a request of its own; the
+// browser comes back with a plain GET to 127.0.0.1, which passes.
 func loginCallbackHandler(state string, fail func(error), deliver func(string)) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/oauth/callback", func(w http.ResponseWriter, r *http.Request) {
@@ -7332,7 +7334,7 @@ func loginCallbackHandler(state string, fail func(error), deliver func(string)) 
 
 		deliver(code)
 	})
-	return mux
+	return guardLocal(mux, nil)
 }
 
 // shutdownLoginServer closes the callback server with a deadline, so a

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -43,6 +44,18 @@ var origins = map[string]bool{
 	"chrome-extension://localhost":    false,
 	"localhost":                       false,
 	"http://localhost https://x.test": false,
+	"HTTP://localhost":                false,
+	"http://localhost/":               false,
+	"http://localhost.":               false,
+	"http://localhost:":               false,
+	"http://localhost:abc":            false,
+	"http://localhost:0":              false,
+	"http://127.0.0.1:99999":          false,
+	"http://127.1":                    false,
+	"http://0.0.0.0":                  false,
+	"http://[::ffff:127.0.0.1]:80":    false,
+	"http://[0:0:0:0:0:0:0:1]":        false,
+	"http://user:pw@localhost":        false,
 }
 
 // assertCORS checks the CORS headers of an answer to a request from origin:
@@ -125,6 +138,82 @@ func TestRequestsAreTakenOnlyFromAllowedOrigins(t *testing.T) {
 				assertCORS(t, rec.Header(), origin)
 			})
 		}
+	}
+}
+
+// Every Origin header has to be allowed, and one without a value is not.
+func TestEveryOriginHeaderMustBeAllowed(t *testing.T) {
+	for _, sent := range [][]string{
+		{""},
+		{desktopOrigin, "https://evil.example"},
+		{"https://evil.example", desktopOrigin},
+		{desktopOrigin, ""},
+	} {
+		for _, method := range []string{http.MethodPost, http.MethodOptions} {
+			t.Run(fmt.Sprintf("%s %q", method, sent), func(t *testing.T) {
+				streamTestSetup(t, func(http.ResponseWriter, *http.Request) { t.Error("the backend received a request") })
+				req := proxyRequest(method, "/v1/messages", strings.NewReader(streamRequestBody))
+				req.Header["Origin"] = sent
+				rec := httptest.NewRecorder()
+				buildServerMux(logger.NewLogger(10)).ServeHTTP(rec, req)
+				assertRefused(t, rec, strings.Join(sent, ", "))
+			})
+		}
+	}
+}
+
+// A page chooses its Origin, its Host and the path, so what the answer and the
+// log repeat of them is short and has nothing a terminal would act on.
+func TestRefusedValuesAreCutAndQuoted(t *testing.T) {
+	long := strings.Repeat("€", 1000) // three bytes each: the limit falls inside one
+	for name, set := range map[string]func(*http.Request){
+		"origin": func(r *http.Request) { r.Header.Set("Origin", "https://\u202e"+long) },
+		"many origins": func(r *http.Request) {
+			r.Header["Origin"] = strings.Split(strings.Repeat("https://\u202e.example ", 500), " ")
+		},
+		"host": func(r *http.Request) { r.Host = "\u202e" + long },
+		"path": func(r *http.Request) {
+			r.Host = "\u202eevil.example"
+			r.URL.Path = "/" + long
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := proxyRequest(http.MethodGet, "/health", nil)
+			set(req)
+			lg := logger.NewLogger(10)
+			rec := httptest.NewRecorder()
+			buildServerMux(lg).ServeHTTP(rec, req)
+			assertRefused(t, rec, `"`)
+			_, message := errorEnvelope(t, rec.Body.String())
+			var logged string
+			for _, e := range lg.GetEntries() {
+				if e.Type == logger.LogTypeErr {
+					logged = e.Body
+				}
+			}
+			for where, text := range map[string]string{"answer": message, "log": logged} {
+				if text == "" || len(text) > 1000 {
+					t.Errorf("%s: %d bytes, want a short text", where, len(text))
+				}
+				if !strings.Contains(text, `\u202e`) || strings.ContainsAny(text, "\u202e\ufffd") {
+					t.Errorf("%s: want the text quoted and cut between characters, got %q", where, text)
+				}
+			}
+		})
+	}
+}
+
+// Go's client gives canonical names; a map built by hand may not have them.
+func TestCopyUpstreamHeadersIgnoresTheCaseOfNames(t *testing.T) {
+	dst := http.Header{"Vary": {"Origin"}, "Access-Control-Allow-Origin": {desktopOrigin}}
+	copyUpstreamHeaders(dst, http.Header{
+		"access-control-allow-origin": {"*"},
+		"vary":                        {"Accept-Encoding"},
+		"request-id":                  {"up_1"},
+	})
+	want := http.Header{"Vary": {"Origin", "Accept-Encoding"}, "Access-Control-Allow-Origin": {desktopOrigin}, "Request-Id": {"up_1"}}
+	if !reflect.DeepEqual(dst, want) {
+		t.Errorf("headers = %v, want %v", dst, want)
 	}
 }
 
