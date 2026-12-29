@@ -27,6 +27,60 @@ func withFallbackProfile(t *testing.T, primary TokenData) {
 	withConfig(t, &cfg)
 }
 
+// withRefresh answers every refresh of a Social token with the bearer
+// renewed-token, and counts them.
+func withRefresh(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	var refreshes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refreshes.Add(1)
+		io.WriteString(w, `{"accessToken":"renewed-token","refreshToken":"r2","profileArn":"arn:primary","expiresAt":"`+farFuture()+`"}`)
+	}))
+	t.Cleanup(server.Close)
+	cfg := *config.Get()
+	cfg.Advanced.KiroRefreshEndpoint = server.URL
+	withConfig(t, &cfg)
+	return &refreshes
+}
+
+// However Kiro says that the token expired, the first request and a recovery
+// one refresh it once and go on.
+func TestEveryExpiredTokenWordingIsRecovered(t *testing.T) {
+	for _, body := range []string{
+		`{"message":"The token has expired"}`,
+		`{"message":"Access token has expired"}`,
+		`{"message":"Please log in","__type":"com.amazon.coral.service#ExpiredTokenException"}`,
+	} {
+		reject := rejectWith(403, body)
+		for path, run := range handlerRuns {
+			for request, steps := range map[string][]step{
+				"first":    {reject, writtenAnswer},
+				"recovery": {cutAfter(frameToolStart), reject, writtenAnswer},
+			} {
+				t.Run(body+", "+path+", "+request, func(t *testing.T) {
+					withRecoveredStore(t)
+					sent := &sentRequests{}
+					streamTestSetup(t, sent.backend(steps...))
+					primary := primaryToken()
+					primary.AuthMethod, primary.RefreshToken = "Social", "r"
+					withIdentities(t, map[string]TokenData{"": primary})
+					refreshes := withRefresh(t)
+					withRecovery(t, true)
+
+					if out := run(t, testRequest(), logger.NewLogger(50)); !strings.Contains(out, "The file is written.") {
+						t.Errorf("want the answer, got:\n%s", out)
+					}
+					want := slices.Repeat([]string{"primary-token arn:primary"}, len(steps)-1)
+					sent.check(t, append(want, "renewed-token arn:primary")...)
+					if got := refreshes.Load(); got != 1 {
+						t.Errorf("refreshes = %d, want 1", got)
+					}
+				})
+			}
+		}
+	}
+}
+
 // The resend without reasoning happens once per client request, however many
 // recoveries it takes, and no reasoning goes out after the rejection even when
 // the store has some again (a parallel request of the session put it back).
@@ -226,15 +280,7 @@ func TestRecoveryRequestRecoversFromARejectedBearer(t *testing.T) {
 				} else {
 					withIdentities(t, map[string]TokenData{"": primary})
 				}
-				var refreshes atomic.Int32
-				refresh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					refreshes.Add(1)
-					io.WriteString(w, `{"accessToken":"renewed-token","refreshToken":"r2","profileArn":"arn:primary","expiresAt":"`+farFuture()+`"}`)
-				}))
-				t.Cleanup(refresh.Close)
-				cfg := *config.Get()
-				cfg.Advanced.KiroRefreshEndpoint = refresh.URL
-				withConfig(t, &cfg)
+				refreshes := withRefresh(t)
 				withRecovery(t, true)
 
 				out := run(t, testRequest(), logger.NewLogger(100))
@@ -267,13 +313,7 @@ func TestRejectedBearerLogNamesTheRejectedIdentity(t *testing.T) {
 			primary := primaryToken()
 			primary.AuthMethod, primary.RefreshToken = "Social", "r"
 			withFallbackProfile(t, primary)
-			refresh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				io.WriteString(w, `{"accessToken":"renewed-token","refreshToken":"r2","profileArn":"arn:primary","expiresAt":"`+farFuture()+`"}`)
-			}))
-			t.Cleanup(refresh.Close)
-			cfg := *config.Get()
-			cfg.Advanced.KiroRefreshEndpoint = refresh.URL
-			withConfig(t, &cfg)
+			withRefresh(t)
 
 			lg := logger.NewLogger(100)
 			run(t, testRequest(), lg)

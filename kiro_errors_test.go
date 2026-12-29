@@ -20,6 +20,7 @@ const (
 
 func TestClientDetail(t *testing.T) {
 	const marker = "… (cut; the proxy's log has it all)"
+	const notQuoted = "Kiro's answer was not a JSON object (the proxy's log has it)"
 	short := `{"message":"` + strings.Repeat("x", 400) + `"}`
 	exact := `{"m":"` + strings.Repeat("x", 500-8) + `"}`
 	for _, tc := range []struct{ name, body, want string }{
@@ -28,7 +29,12 @@ func TestClientDetail(t *testing.T) {
 		{"over the limit", `{"m":"` + strings.Repeat("x", 600) + `"}`, `{"m":"` + strings.Repeat("x", 494) + marker},
 		// 6 bytes and then three-byte runes: the limit falls inside one.
 		{"cut on a rune boundary", `{"m":"` + strings.Repeat("€", 300) + `"}`, `{"m":"` + strings.Repeat("€", 164) + marker},
-		{"HTML", htmlForbidden, "Kiro's answer was not JSON (the proxy's log has it)"},
+		{"HTML", htmlForbidden, notQuoted},
+		{"JSON string", `"<html>proxy.corp.example</html>"`, notQuoted},
+		{"JSON number", `403`, notQuoted},
+		{"JSON array", `[{"message":"x"}]`, notQuoted},
+		{"JSON null", `null`, notQuoted},
+		{"two objects", `{"a":1}{"b":2}`, notQuoted},
 		{"empty", " \n", "Kiro gave no detail"},
 	} {
 		if got := clientDetail([]byte(tc.body)); got != tc.want {
@@ -90,19 +96,24 @@ func TestClassifyKiroError(t *testing.T) {
 		{"access denied", 403, accessDeniedBody, true, `Kiro rejected model "claude-x" (resolved to "kiro-x"): {`},
 		{"access denied, qualified type", 403, `{"__type":"com.amazon.coral.service#AccessDeniedException"}`, true, `Kiro rejected model "claude-x"`},
 		{"access denied, as a reason", 403, `{"reason":"AccessDeniedException"}`, true, `Kiro rejected model "claude-x"`},
+		{"another 403 reason", 403, `{"message":"User is not authorized to access this","reason":"MODEL_NOT_AVAILABLE"}`, true, `Kiro refused the request for model "claude-x" (resolved to "kiro-x"): {"message":"User is not`},
+		{"suspended account", 403, `{"message":"Your account has been suspended.","reason":"ACCOUNT_SUSPENDED"}`, true, `Kiro refused the request for model "claude-x"`},
+		{"403 that does not name its cause", 403, `{"message":"Forbidden"}`, true, `Kiro refused the request for model "claude-x"`},
+		{"403 that only echoes the name", 403, `{"message":"the tool said AccessDeniedException"}`, true, `Kiro refused the request for model "claude-x"`},
+		{"access denied that mentions a token", 403, `{"message":"This token's user is not authorized","__type":"AccessDeniedException"}`, true, `Kiro rejected model "claude-x"`},
 		{"no credits left", 402, `{"reason":"MONTHLY_REQUEST_COUNT"}`, true, "Kiro credits exhausted (MONTHLY_REQUEST_COUNT): no identity left."},
 		{"402 without a reason", 402, `{"message":"pay"}`, true, `Kiro credits exhausted ({"message":"pay"}): no identity left.`},
 		{"empty 402", 402, ``, true, "Kiro credits exhausted (Kiro gave no detail): no identity left."},
 		{"a signature rejection that is also an invalid request", 400, `{"__type":"com.amazon.coral.service#InvalidRequestException","reason":"THINKING_SIGNATURE_INVALID"}`, true, "Kiro rejected a reasoning signature: {"},
-		{"reasoning signature, not JSON", 400, `ValidationException: THINKING_SIGNATURE_INVALID`, true, "Kiro rejected a reasoning signature: Kiro's answer was not JSON"},
+		{"reasoning signature, not JSON", 400, `ValidationException: THINKING_SIGNATURE_INVALID`, true, "Kiro rejected a reasoning signature: Kiro's answer was not a JSON object"},
 
 		{"rejected bearer", 403, `{"message":"The bearer token included in the request is invalid."}`, false, ""},
 		{"rejected bearer, typed as access denied", 403, `{"message":"The bearer token included in the request is invalid.","__type":"AccessDeniedException"}`, false, ""},
 		{"expired security token", 403, `{"message":"The security token included in the request is expired","__type":"AccessDeniedException"}`, false, ""},
 		{"empty 403", 403, ``, false, ""},
 		{"HTML 403", 403, htmlForbidden, false, ""},
-		{"403 that does not name its cause", 403, `{"message":"Forbidden"}`, false, ""},
-		{"403 that only echoes the name", 403, `{"message":"the tool said AccessDeniedException"}`, false, ""},
+		{"403 with a JSON string", 403, `"Forbidden"`, false, ""},
+		{"expired token by its type", 403, `{"__type":"com.amazon.coral.service#ExpiredTokenException"}`, false, ""},
 		{"unknown 400", 400, `{"message":"Something else."}`, false, ""},
 		{"throttled", 429, `{"message":"slow down"}`, false, ""},
 		{"overloaded", 500, `{"message":"unexpectedly high load, please try again"}`, false, ""},
@@ -165,6 +176,7 @@ func TestTerminalErrorsAreTheSameWithAndWithoutStreaming(t *testing.T) {
 		{"unknown model", rejectWith(400, `{"message":"Invalid model.","reason":"INVALID_MODEL_ID"}`), false, "isn't available"},
 		{"invalid body", rejectWith(400, `{"message":"Invalid tool use format.","reason":"REQUEST_BODY_INVALID"}`), false, "Invalid tool use format"},
 		{"access denied", rejectWith(403, accessDeniedBody), false, "not authorized"},
+		{"another 403", rejectWith(403, `{"message":"Your account has been suspended.","reason":"ACCOUNT_SUSPENDED"}`), false, "Kiro refused the request"},
 		{"reasoning signature", rejectWith(400, signatureInvalidBody), false, "reasoning signature"},
 		{"reasoning signature after the resend", rejectWith(400, signatureInvalidBody), true, "reasoning signature"},
 		{"no credits left", rejectWith(402, `{"message":"limit","reason":"MONTHLY_REQUEST_COUNT"}`), false, "MONTHLY_REQUEST_COUNT"},

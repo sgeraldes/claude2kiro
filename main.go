@@ -8428,19 +8428,29 @@ func sendSSEEvent(w http.ResponseWriter, flusher http.Flusher, eventType string,
 
 }
 
-// sendErrorEvent sends an error event
 // isInvalidBearerToken reports whether a CodeWhisperer 403 body indicates an
 // expired/invalid bearer token. Kiro also answers 403 (AccessDeniedException)
 // for models an account cannot use, so a 403 alone must not trigger the
 // token-refresh path — that misdiagnosis made unavailable models look like an
 // endless "Token refreshed, please retry" loop.
+//
+// What counts is a __type that contains ExpiredToken, or one of the wordings
+// below, which name the credential or say what is wrong with it. The word
+// token alone does not: a denial can speak of a token's user or a token limit.
 func isInvalidBearerToken(body []byte) bool {
+	var parsed struct {
+		ErrorType string `json:"__type"`
+	}
+	if json.Unmarshal(body, &parsed) == nil && strings.Contains(strings.ToLower(parsed.ErrorType), "expiredtoken") {
+		return true
+	}
 	s := strings.ToLower(string(body))
 	return strings.Contains(s, "bearer token") ||
 		strings.Contains(s, "security token") ||
 		strings.Contains(s, "invalid token") ||
 		strings.Contains(s, "token is invalid") ||
 		strings.Contains(s, "token expired") ||
+		strings.Contains(s, "token has expired") ||
 		strings.Contains(s, "invalid_token")
 }
 

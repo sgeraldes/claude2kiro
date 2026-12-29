@@ -287,6 +287,9 @@ func TestIsInvalidBearerToken(t *testing.T) {
 		`{"message":"Invalid token"}`,
 		`{"message":"The security token included in the request is invalid."}`,
 		`{"message":"The security token included in the request is expired"}`,
+		`{"message":"The token has expired"}`,
+		`{"message":"Access token has expired"}`,
+		`{"message":"Please log in","__type":"com.amazon.coral.service#ExpiredTokenException"}`,
 	}
 	for _, b := range invalid {
 		if !isInvalidBearerToken([]byte(b)) {
@@ -299,6 +302,9 @@ func TestIsInvalidBearerToken(t *testing.T) {
 	denied := []string{
 		`{"message":"User is not authorized to access this resource","__type":"AccessDeniedException"}`,
 		`{"message":"You do not have access to the requested model"}`,
+		`{"message":"This token's user is not authorized to access the model","__type":"AccessDeniedException"}`,
+		`{"message":"Your plan has expired; the token limit of this model needs another one"}`,
+		`{"message":"The tool answered ExpiredTokenException","__type":"AccessDeniedException"}`,
 		``,
 	}
 	for _, b := range denied {
