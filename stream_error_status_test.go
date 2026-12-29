@@ -141,14 +141,34 @@ func TestStreamErrorAfterTheStartIsAnEvent(t *testing.T) {
 
 // A ping starts the stream too: an error after it is an event.
 func TestStreamErrorAfterAPingIsAnEvent(t *testing.T) {
+	pinged := make(chan struct{})
 	streamTestSetup(t, func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-pinged:
+		case <-time.After(30 * time.Second): // no ping came; the test fails below
+		}
 		rejectAsTooLong(w)
 	})
 	withKeepaliveInterval(t, 20*time.Millisecond)
 	lg := logger.NewLogger(50)
+	proxy := httptest.NewServer(buildServerMux(lg))
+	defer proxy.Close()
 
-	resp, body := postMessages(t, lg, streamRequestBody)
+	resp, err := http.Post(proxy.URL+"/v1/messages", "application/json", strings.NewReader(streamRequestBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	first := make([]byte, len(sseKeepalivePing))
+	if _, err := io.ReadFull(resp.Body, first); err != nil {
+		t.Fatalf("no ping arrived: %v", err)
+	}
+	close(pinged) // the client has the ping; now the backend rejects
+	rest, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(first) + string(rest)
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(body, sseKeepalivePing) || !strings.Contains(body, "event: error\ndata: ") {
 		t.Errorf("answer = %d, want a 200 with pings and an error event; body:\n%s", resp.StatusCode, body)
 	}
@@ -177,13 +197,12 @@ func TestStreamRetryableErrorIsStillAnEvent(t *testing.T) {
 // event, no second error.
 func TestKeepaliveWriterWritesNothingAfterAnErrorResponse(t *testing.T) {
 	rec := newLiveRecorder()
-	k := newKeepaliveWriter(rec, 40*time.Millisecond, nil)
-	defer k.stop()
+	k := newKeepaliveWriter(rec, 0, nil)
 	const envelope = `{"type":"error"}`
 	if !k.writeError(http.StatusBadRequest, []byte(envelope)) {
 		t.Fatal("writeError refused although nothing was written")
 	}
-	time.Sleep(200 * time.Millisecond) // several ping intervals
+	k.pingIfSilent(0) // a ping that is due
 	if _, err := k.Write([]byte("event: late\n\n")); err == nil {
 		t.Error("a write after the error response must fail")
 	}
