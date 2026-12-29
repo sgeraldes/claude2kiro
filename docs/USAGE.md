@@ -419,7 +419,7 @@ vuelve al perfil de antes. Necesita Windows, PowerShell 7, el selector
 `claude-perfil.exe` y un proxy instalado que ya registre las cabeceras de la sección
 anterior. La spec es [medicion-desktop.md](specs/medicion-desktop.md).
 
-Corrélo desde una consola propia. Hay que cerrar Desktop, y eso corta las sesiones que
+Correlo desde una consola propia. Hay que cerrar Desktop, y eso corta las sesiones que
 viven adentro.
 
 ```powershell
