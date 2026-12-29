@@ -105,7 +105,9 @@ func TestProxyEndToEnd_CatchesUnservableModelPreflight(t *testing.T) {
 			Messages:  []AnthropicRequestMessage{{Role: "user", Content: "hi"}},
 		})
 		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(reqBody)))
+		req := httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(reqBody))
+		req.Header.Set("Origin", desktopOrigin)
+		mux.ServeHTTP(rec, req)
 
 		body := rec.Body.String()
 		if !strings.Contains(body, "invalid_request_error") {
@@ -125,9 +127,7 @@ func TestProxyEndToEnd_CatchesUnservableModelPreflight(t *testing.T) {
 		if rec.Code != http.StatusBadRequest || rec.Header().Get("Content-Type") != "application/json" || !json.Valid(rec.Body.Bytes()) {
 			t.Errorf("stream=%v: answer = %d %q, want a 400 with a JSON body; got:\n%s", stream, rec.Code, rec.Header().Get("Content-Type"), body)
 		}
-		if origin := rec.Header().Get("Access-Control-Allow-Origin"); origin != "*" {
-			t.Errorf("stream=%v: Access-Control-Allow-Origin = %q, want * so a browser client can read the error", stream, origin)
-		}
+		assertCORS(t, rec.Header(), desktopOrigin) // so a browser client can read the error
 		if got := loggedStatus(t, lg); got != http.StatusBadRequest {
 			t.Errorf("stream=%v: logged status = %d, want 400", stream, got)
 		}

@@ -44,6 +44,14 @@ type identityRef struct {
 	Gen  uint64
 }
 
+// label is the identity to show: its name, or "default".
+func (i identityRef) label() string {
+	if i.Name == "" {
+		return profile.DefaultLabel
+	}
+	return i.Name
+}
+
 var (
 	identityMu  sync.Mutex
 	identityGen uint64

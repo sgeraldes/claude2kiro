@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"time"
 
@@ -58,7 +57,7 @@ func handleCountTokens(w http.ResponseWriter, r *http.Request, lg *logger.Logger
 		writeNonStreamError(w, lg, status, errType, message)
 	}
 
-	w.Header().Set("Access-Control-Allow-Origin", "*")
+	allowOrigin(w, r)
 	if r.Method == http.MethodOptions {
 		answerPreflight(w, r, "POST, OPTIONS")
 		return
@@ -174,7 +173,7 @@ func relayAnthropicResponse(w http.ResponseWriter, resp *http.Response) (string,
 		return "", fmt.Errorf("failed to read the Anthropic response: %w", err)
 	}
 	encoding := resp.Header.Get("Content-Encoding")
-	maps.Copy(w.Header(), resp.Header)
+	copyUpstreamHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 	_, writeErr := w.Write(raw)
 

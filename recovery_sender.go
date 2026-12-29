@@ -98,7 +98,7 @@ func (s *recoverySender) renewBearer() (bool, error) {
 		return false, nil
 	}
 	s.bearerRetries++
-	conv, from := shortID(s.cw.ConversationState.ConversationId), s.ident.Name
+	conv, from := shortID(s.cw.ConversationState.ConversationId), s.ident.label()
 	tok, id, moved, err := recoverFromInvalidBearer(*s.ident, *s.token, s.refreshedFor, *s.switches < s.maxSwitches)
 	if err != nil {
 		s.logError(fmt.Sprintf("Token refresh on the 403 of a recovery request failed convId=%s: %v", conv, err))
@@ -106,7 +106,7 @@ func (s *recoverySender) renewBearer() (bool, error) {
 	}
 	if moved {
 		*s.switches++
-		s.logInfo(fmt.Sprintf("Bearer of identity %q rejected on a recovery request convId=%s — resending with identity %q", from, conv, id.Name))
+		s.logInfo(fmt.Sprintf("Bearer of identity %s rejected on a recovery request convId=%s — resending with identity %s", from, conv, id.label()))
 	} else {
 		s.logInfo(fmt.Sprintf("Token renewed after the 403 of a recovery request convId=%s — resending", conv))
 	}

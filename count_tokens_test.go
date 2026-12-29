@@ -183,7 +183,7 @@ func TestRecoveredTurnsLookupKeepsTheEvictionOrder(t *testing.T) {
 	}
 }
 
-// Both endpoints a browser may call answer a preflight that lets its headers
+// The API endpoints a browser may call answer a preflight that lets its headers
 // through.
 func TestCORSPreflight(t *testing.T) {
 	streamTestSetup(t, func(w http.ResponseWriter, r *http.Request) { t.Error("the backend received a request") })
@@ -194,6 +194,7 @@ func TestCORSPreflight(t *testing.T) {
 			"content-type,x-stainless-os": "content-type,x-stainless-os",
 		} {
 			req := httptest.NewRequest(http.MethodOptions, path, nil)
+			req.Header.Set("Origin", desktopOrigin)
 			if requested != "" {
 				req.Header.Set("Access-Control-Request-Headers", requested)
 			}
@@ -203,7 +204,7 @@ func TestCORSPreflight(t *testing.T) {
 				t.Errorf("%s: preflight = %d, want 204", path, rec.Code)
 			}
 			for header, want := range map[string]string{
-				"Access-Control-Allow-Origin":  "*",
+				"Access-Control-Allow-Origin":  desktopOrigin,
 				"Access-Control-Allow-Methods": methods,
 				"Access-Control-Allow-Headers": allowed,
 			} {
@@ -212,12 +213,6 @@ func TestCORSPreflight(t *testing.T) {
 				}
 			}
 		}
-	}
-}
-
-func TestCountTokensAnswerAllowsAnyOrigin(t *testing.T) {
-	if got := countTokens(t, http.MethodPost, `{"model":"m","messages":[{"role":"user","content":"hi"}]}`).Header().Get("Access-Control-Allow-Origin"); got != "*" {
-		t.Errorf("answer Access-Control-Allow-Origin = %q, want *", got)
 	}
 }
 

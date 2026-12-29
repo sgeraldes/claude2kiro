@@ -4221,23 +4221,10 @@ func forwardToAnthropicWithHeaders(headers http.Header, body []byte) (*http.Resp
 	return proxyHttpClient.Do(req)
 }
 
-// answerPreflight answers a CORS preflight: the methods the endpoint takes and
-// the headers the browser asked for, or the ones Anthropic clients send when it
-// named none. The caller sets Access-Control-Allow-Origin, which every answer
-// carries.
-func answerPreflight(w http.ResponseWriter, r *http.Request, methods string) {
-	headers := r.Header.Get("Access-Control-Request-Headers")
-	if headers == "" {
-		headers = "content-type, authorization, x-api-key, anthropic-version, anthropic-beta"
-	}
-	w.Header().Set("Access-Control-Allow-Methods", methods)
-	w.Header().Set("Access-Control-Allow-Headers", headers)
-	w.WriteHeader(http.StatusNoContent)
-}
-
 // buildServerMux creates the HTTP mux with all endpoints using the logger.
 // Shared by TUI mode (startServerWithLogger) and run mode (runClaudeWithProxy).
-func buildServerMux(lg *logger.Logger) *http.ServeMux {
+// Every endpoint is behind guardOrigin.
+func buildServerMux(lg *logger.Logger) http.Handler {
 	mux := http.NewServeMux()
 
 	// Warm the model catalog in the background so the first request doesn't pay
@@ -4252,7 +4239,7 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 	mux.HandleFunc("/v1/messages", func(w http.ResponseWriter, r *http.Request) {
 		startTime := time.Now()
 
-		w.Header().Set("Access-Control-Allow-Origin", "*") // on every answer
+		allowOrigin(w, r) // on every answer
 		if r.Method == http.MethodOptions {
 			answerPreflight(w, r, "POST, OPTIONS")
 			return
@@ -4354,8 +4341,7 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 
 			// Check if this is a streaming response (SSE)
 			if resp.Header.Get("Content-Type") == "text/event-stream" {
-				// Copy ALL response headers
-				maps.Copy(w.Header(), resp.Header)
+				copyUpstreamHeaders(w.Header(), resp.Header)
 				w.WriteHeader(resp.StatusCode)
 
 				// Read full response body to parse SSE events
@@ -4535,7 +4521,7 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 	// request round-trips through getKiroModelID unchanged.
 	mux.HandleFunc("/v1/models", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		allowOrigin(w, r)
 		// Answer CORS preflight: Claude Desktop is an Electron/Chromium app and
 		// may preflight the cross-origin discovery fetch before the real GET.
 		if r.Method == http.MethodOptions {
@@ -4559,7 +4545,7 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 	// Add credits endpoint (used by statusline scripts)
 	mux.HandleFunc("/credits", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		allowOrigin(w, r)
 		info := cmd.GetCreditsInfo()
 		if info.Error != nil {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -4576,7 +4562,7 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 	// and projected runout on the web dashboard.
 	mux.HandleFunc("/credits/history", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		allowOrigin(w, r)
 		hist := creditRecorder.History()
 		data, err := json.Marshal(hist)
 		if err != nil {
@@ -4629,7 +4615,7 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 	// plugin to answer "which model am I actually on, and can I use it?".
 	mux.HandleFunc("/resolve", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		allowOrigin(w, r)
 		model := r.URL.Query().Get("model")
 		if model == "" {
 			w.WriteHeader(http.StatusBadRequest)
@@ -4661,7 +4647,7 @@ func buildServerMux(lg *logger.Logger) *http.ServeMux {
 		http.Error(w, "404 Not Found", http.StatusNotFound)
 	})
 
-	return mux
+	return guardOrigin(mux, lg)
 }
 
 var (
@@ -5126,7 +5112,7 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 			// an identity switch, not a transient retry, so it costs no attempt.
 			if tok, id, terr := tokenForRequest(); terr == nil {
 				switches++
-				lg.LogInfo(fmt.Sprintf("403 from identity %s after failover convId=%s — retrying with identity %s", ident.Name, shortID(cwReq.ConversationState.ConversationId), profile.ActiveLabel()))
+				lg.LogInfo(fmt.Sprintf("403 from identity %s after failover convId=%s — retrying with identity %s", ident.label(), shortID(cwReq.ConversationState.ConversationId), profile.ActiveLabel()))
 				if err := adopt(tok, id); err != nil {
 					sendErrorEvent(w, flusher, "Failed to serialize request", err)
 					return ""
@@ -5144,6 +5130,7 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 				// Fall through to the terminal 403 handler, which surfaces a
 				// clear "refresh failed, please re-login" to the client.
 			} else {
+				rejectedIdentity := ident.label() // adopt replaces ident
 				if err := adopt(tok, id); err != nil {
 					sendErrorEvent(w, flusher, "Failed to serialize request", err)
 					return ""
@@ -5152,7 +5139,7 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 					switches++
 					attempt--
 					skipBackoff = true
-					lg.LogInfo(fmt.Sprintf("Bearer of identity %s rejected convId=%s — moved to identity %s, retrying transparently", ident.Name, shortID(cwReq.ConversationState.ConversationId), profile.ActiveLabel()))
+					lg.LogInfo(fmt.Sprintf("Bearer of identity %s rejected convId=%s — moved to identity %s, retrying transparently", rejectedIdentity, shortID(cwReq.ConversationState.ConversationId), profile.ActiveLabel()))
 				} else {
 					lg.LogInfo(fmt.Sprintf("Token refreshed after 403 convId=%s — retrying transparently", shortID(cwReq.ConversationState.ConversationId)))
 				}
@@ -7972,7 +7959,7 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 			if cur := currentIdentity(); cur != ident && switches < maxSwitches {
 				if tok, id, terr := tokenForRequest(); terr == nil {
 					switches++
-					logInfo(fmt.Sprintf("403 from identity %s after failover (non-stream) — retrying with identity %s", ident.Name, profile.ActiveLabel()))
+					logInfo(fmt.Sprintf("403 from identity %s after failover (non-stream) — retrying with identity %s", ident.label(), profile.ActiveLabel()))
 					if err := adopt(tok, id); err != nil {
 						http.Error(w, fmt.Sprintf("Failed to rebuild request: %v", err), http.StatusInternalServerError)
 						return http.StatusInternalServerError
@@ -7984,13 +7971,14 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 				if rerr != nil {
 					logError(fmt.Sprintf("Token refresh on 403 failed (non-stream): %v", rerr))
 				} else {
+					rejectedIdentity := ident.label() // adopt replaces ident
 					if err := adopt(tok, id); err != nil {
 						http.Error(w, fmt.Sprintf("Failed to rebuild request: %v", err), http.StatusInternalServerError)
 						return http.StatusInternalServerError
 					}
 					if moved {
 						switches++
-						logInfo(fmt.Sprintf("Bearer of identity %s rejected (non-stream) — moved to identity %s, retrying transparently", ident.Name, profile.ActiveLabel()))
+						logInfo(fmt.Sprintf("Bearer of identity %s rejected (non-stream) — moved to identity %s, retrying transparently", rejectedIdentity, profile.ActiveLabel()))
 					} else {
 						logInfo("Token refreshed after 403 (non-stream) — retrying transparently")
 					}

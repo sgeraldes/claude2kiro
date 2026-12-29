@@ -255,3 +255,32 @@ func TestRecoveryRequestRecoversFromARejectedBearer(t *testing.T) {
 		}
 	}
 }
+
+// A first request that changes identity after a rejected bearer logs the
+// identity that was rejected, and the one it moved to.
+func TestRejectedBearerLogNamesTheRejectedIdentity(t *testing.T) {
+	reject := rejectWith(403, invalidBearer)
+	for path, run := range handlerRuns {
+		t.Run(path, func(t *testing.T) {
+			sent := &sentRequests{}
+			streamTestSetup(t, sent.backend(reject, reject, writtenAnswer))
+			primary := primaryToken()
+			primary.AuthMethod, primary.RefreshToken = "Social", "r"
+			withFallbackProfile(t, primary)
+			refresh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.WriteString(w, `{"accessToken":"renewed-token","refreshToken":"r2","profileArn":"arn:primary","expiresAt":"`+farFuture()+`"}`)
+			}))
+			t.Cleanup(refresh.Close)
+			cfg := *config.Get()
+			cfg.Advanced.KiroRefreshEndpoint = refresh.URL
+			withConfig(t, &cfg)
+
+			lg := logger.NewLogger(100)
+			run(t, testRequest(), lg)
+			sent.check(t, "primary-token arn:primary", "renewed-token arn:primary", "kiro2-token arn:kiro2")
+			if !loggedLine(lg, logger.LogTypeInf, "Bearer of identity default rejected", "moved to identity kiro2") {
+				t.Errorf("the log does not name both identities: %+v", lg.GetEntries())
+			}
+		})
+	}
+}

@@ -16,12 +16,19 @@ import (
 const streamRequestBody = `{"model":"claude-sonnet-4-5","max_tokens":10,"stream":true,"messages":[{"role":"user","content":"hi"}]}`
 
 // postMessages sends one /v1/messages request through the mux on a real HTTP
-// connection, so the status and headers are the ones that went out.
+// connection, so the status and headers are the ones that went out. It comes
+// from Claude Desktop's origin.
 func postMessages(t *testing.T, lg *logger.Logger, body string) (*http.Response, string) {
 	t.Helper()
 	proxy := httptest.NewServer(buildServerMux(lg))
 	defer proxy.Close()
-	resp, err := http.Post(proxy.URL+"/v1/messages", "application/json", strings.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, proxy.URL+"/v1/messages", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", desktopOrigin)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,9 +68,7 @@ func assertPlainError(t *testing.T, status int, header http.Header, body string)
 	if cc := header.Get("Cache-Control"); cc != "" {
 		t.Errorf("Cache-Control = %q, want none", cc)
 	}
-	if origin := header.Get("Access-Control-Allow-Origin"); origin != "*" {
-		t.Errorf("Access-Control-Allow-Origin = %q, want *", origin)
-	}
+	assertCORS(t, header, desktopOrigin)
 	var got struct {
 		Type  string `json:"type"`
 		Error struct {
