@@ -389,13 +389,13 @@ result, and Claude Code checks the actions itself for the rest of the session.
 According to Anthropic's documentation that local check ends on 2027-02-16; from
 then on, actions that need a review wait for your approval or are refused.
 
-### Cabeceras en el log de pedidos
+### Request headers in the log
 
-El log del proxy (`~/.claude2kiro/logs/<fecha>.log`) tiene una línea `[REQ]` por cada
-pedido a `/v1/messages` y a `/v1/messages/count_tokens`. Después de la ruta y antes
-del cuerpo, esa línea muestra cuatro cabeceras del pedido:
+The proxy log (`~/.claude2kiro/logs/<date>.log`) has one `[REQ]` line for each request
+to `/v1/messages` and `/v1/messages/count_tokens`. After the path and before the body,
+that line shows four headers of the request:
 
-| Campo | Cabecera |
+| Field | Header |
 |---|---|
 | `beta=` | `anthropic-beta` |
 | `origin=` | `Origin` |
@@ -403,68 +403,84 @@ del cuerpo, esa línea muestra cuatro cabeceras del pedido:
 | `ua=` | `User-Agent` |
 
 ```text
-[2026-12-29 10:00:01.000] [REQ] [aaaa0001:000001] auto POST /v1/messages beta="per-turn-control-2026-07-01" origin="app://localhost" host="localhost:8080" ua="..." | @size:80@{"model":...
+[2026-12-29 10:00:01.000] [REQ] ["aaaa0001":000001] "auto" POST /v1/messages beta="per-turn-control-2026-07-01" origin="app://localhost" host="localhost:8080" ua="..." | @size:80@{"model":...
 ```
 
-Una cabecera que no vino no aparece. Cada valor va entre comillas, con los
-caracteres de control y la barra vertical escapados (`\n`, `\x7c`). `beta=` se corta a
-los 2000 bytes y los demás a los 300; un valor cortado lleva `… (cut)` al final. Las cabeceras con credenciales, `authorization` y
-`x-api-key`, nunca se registran. El detalle de un pedido en la TUI muestra los mismos
-campos en `Headers`.
+A header the client did not send is left out. The client chooses these values, the model
+and the session, so all of them are quoted, with control characters and the vertical bar
+escaped (`\n`, `\x7c`). `beta=` is cut at 2000 bytes and the rest at 300; a value that was
+cut ends with `… (cut)`. The headers that carry credentials, `authorization` and
+`x-api-key`, are never logged. The request details in the TUI show the same fields under
+`Headers`. The TUI also reads older logs, where the model and the session have no quotes.
 
-Un proxy que registra estas cabeceras declara la capacidad `request-log-headers`. La del
-binario instalado está en `capabilities`, en la salida de `claude2kiro doctor --json`. La del
-proxy que está corriendo, en la cabecera `X-Claude2Kiro-Capabilities` de `GET /health`.
+A proxy that logs these headers declares the `request-log-headers` capability. For the
+installed binary it is in `capabilities`, in the output of `claude2kiro doctor --json`. For
+the proxy that is running, it is in the `X-Claude2Kiro-Capabilities` header of
+`GET /health`.
 
-### Medir Claude Desktop en modo gateway
+### Measuring Claude Desktop in gateway mode
 
-`scripts/medir-desktop-gateway.ps1` pasa Claude Desktop al perfil de Kiro, guía una
-lista de 18 comprobaciones, guarda las respuestas con los logs de Desktop y del proxy, y
-vuelve al perfil de antes. Necesita Windows, PowerShell 7, el selector
-`claude-perfil.exe` y un proxy instalado que ya registre las cabeceras de la sección
-anterior. La spec es [medicion-desktop.md](specs/medicion-desktop.md).
+`scripts/medir-desktop-gateway.ps1` switches Claude Desktop to the Kiro profile, walks you
+through a list of 18 checks, saves your answers with the logs of Desktop and the proxy,
+and switches back to the previous profile. Its messages are in Spanish. It needs Windows,
+PowerShell 7, the `claude-perfil.exe` selector and an installed proxy that logs the
+headers of the previous section. The spec, in Spanish, is
+[medicion-desktop.md](specs/medicion-desktop.md).
 
-Antes de cambiar nada verifica las dos cosas que hacen falta para que los pedidos queden
-con sus cabeceras. Si falla alguna, termina sin cambios:
+Before it changes anything, it checks that the requests will be logged with their headers.
+If a check fails, it stops without changes:
 
-- El proxy instalado declara `request-log-headers`. Si es anterior, el mensaje da el comando
-  para compilar e instalar el de `main`.
-- El proxy que ya responde en el puerto del perfil, si hay uno, también lo declara, porque
-  el selector usaría ese. Si es anterior, el mensaje dice el puerto. Lo tiene que detener
-  quien lo inició: el script no detiene procesos.
+- The proxy the selector would start declares `request-log-headers`. The script looks for
+  it where the selector does: `CLAUDE2KIRO_EXE` if it is a file,
+  `%USERPROFILE%\.local\bin\claude2kiro-proxy.exe`, and the absolute folders of `PATH`. The
+  message names the binary it inspected. If there is none, or it is too old, the message
+  has the command that builds and installs the one from `main`.
+- The proxy that already answers on the profile's port, if any, declares it too, because
+  the selector would use that one. If it is too old, the message names the port. Whoever
+  started it has to stop it: the script does not stop processes.
 
-Correlo desde una consola propia. Hay que cerrar Desktop, y eso corta las sesiones que
-viven adentro.
+Run it from a console of your own. Desktop has to be closed, and that ends the sessions
+that live inside it.
 
 ```powershell
-pwsh -File scripts\medir-desktop-gateway.ps1 -SoloVerificar  # revisa que esté todo listo, sin cambios
-pwsh -File scripts\medir-desktop-gateway.ps1 -Simulado       # recorre los pasos sin tocar nada real
-pwsh -File scripts\medir-desktop-gateway.ps1                 # la medición
+pwsh -File scripts\medir-desktop-gateway.ps1 -SoloVerificar  # checks that all is ready, changes nothing
+pwsh -File scripts\medir-desktop-gateway.ps1 -Simulado       # goes through the steps without touching anything real
+pwsh -File scripts\medir-desktop-gateway.ps1                 # the measurement
 ```
 
-| Parámetro | Por defecto | Para qué |
+| Parameter | Default | What it is |
 |---|---|---|
-| `-PerfilKiro` | `kiro-default` | Perfil que se mide |
-| `-PerfilVuelta` | el perfil activo al empezar | Perfil al que se vuelve |
-| `-Salida` | `%USERPROFILE%\.claude2kiro\mediciones\<aaaa-mm-dd-hhmm>` | Carpeta de los resultados |
+| `-PerfilKiro` | `kiro-default` | Profile to measure |
+| `-PerfilVuelta` | the active profile at the start | Profile to go back to |
+| `-Salida` | `%USERPROFILE%\.claude2kiro\mediciones\<yyyy-mm-dd-hhmm>` | Folder for the results |
 
-El script nunca cierra Desktop: pide que lo cierres con Quit desde la bandeja y espera.
-Si se interrumpe con `Ctrl+C` después de cambiar el perfil, vuelve al de antes y guarda
-lo que se haya respondido. Para eso Desktop tiene que estar cerrado, así que lo vuelve a
-pedir; con `Q` se deja de esperar, y el script muestra el comando para volver a mano.
-Cerrar la ventana de la consola lo corta sin esa vuelta: el comando también aparece
-apenas cambia el perfil.
+The script never closes Desktop: it asks you to quit it from the tray and waits. If you
+stop it with `Ctrl+C` after the profile changed, it goes back to the previous one and saves
+the answers so far. Desktop has to be closed for that, so it asks again; `Q` stops the
+wait, and the script shows the command to go back by hand. Closing the console window ends
+the script without going back, so it also shows that command before it changes the profile.
 
-La carpeta de resultados tiene `resultado.md`, con la tabla de respuestas,
-`proxy-resumen.txt`, con las cabeceras y los rechazos contados, los tramos de log y el
-estado del selector antes y después. Los logs tienen pedidos completos, con contenido de
-conversaciones: no los subas ni los compartas.
+The script stops waiting for the selector after 180 seconds when it changes the profile, and
+after 30 when it reads the state, with a countdown on screen. It does not stop the
+selector, which can still be working. It then says that the profile can be either one, and
+shows the command that reads the state and the one that goes back.
 
-El log del proxy es de todos los proxies de la máquina. Mientras dura la medición, los
-pedidos de otras sesiones de Kiro quedan en el mismo tramo, y `ua=` dice qué programa hizo
-cada uno.
+The results folder has `resultado.md`, with the table of answers, `proxy-resumen.txt`, with
+the headers and the refused requests counted, the part of each log written during the
+measurement, and the state of the selector before and after. If the start of a log was
+lost because the program replaced the file, `resultado.md` says so.
 
-Las pruebas del script corren con `pwsh -File scripts\medir-desktop-gateway.Tests.ps1`.
+Do not share that folder. All the proxies on the machine write to the same log, so
+`proxy.log` has the full conversations of every session that used Kiro meanwhile, with
+what those sessions read from files and commands. `ua=` does not tell them apart safely:
+the Code tab of Desktop runs Claude Code too. In the two files taken from Desktop's log,
+the script hides the values of key and token fields and whatever looks like a token.
+
+To run the tests of the script, which CI also runs on Windows:
+
+```powershell
+pwsh -NoProfile -File scripts\medir-desktop-gateway.Tests.ps1
+```
 
 ## Troubleshooting
 
