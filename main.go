@@ -7786,6 +7786,8 @@ const statusClientClosedRequest = 499
 // handleNonStreamRequestCtx is handleNonStreamRequest bound to the client's
 // request context: when the client disconnects, the backend request stops.
 func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropicReq AnthropicRequest, lg *logger.Logger, sessionID, requestID string) int {
+	w.Header().Set("Access-Control-Allow-Origin", "*") // on every answer, as when streaming
+
 	// Token and the identity it was read for, as one pair (see
 	// identity_failover.go). The dispatcher's own read of the token is only
 	// for the proactive refresh; it may belong to a previous identity by now.

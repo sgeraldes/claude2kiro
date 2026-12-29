@@ -247,6 +247,38 @@ func TestRecoveryRequestOtherFailuresStayRetryable(t *testing.T) {
 	}
 }
 
+// A browser client can read every answer, with and without streaming.
+func TestMessagesAnswersCarryCORS(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer step
+		status int // without streaming
+	}{
+		"success":         {writtenAnswer, http.StatusOK},
+		"terminal error":  {rejectAsTooLong, http.StatusBadRequest},
+		"transient error": {rejectWith(500, `{"message":"boom"}`), http.StatusInternalServerError},
+	} {
+		for _, stream := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, stream %v", name, stream), func(t *testing.T) {
+				backend, _ := stepBackend(&bodyLog{}, tc.answer)
+				streamTestSetup(t, backend)
+				req := testRequest()
+				req.Stream = stream
+				raw, err := json.Marshal(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp, body := postMessages(t, logger.NewLogger(50), string(raw))
+				if !stream && resp.StatusCode != tc.status {
+					t.Errorf("status = %d, want %d; body: %s", resp.StatusCode, tc.status, body)
+				}
+				if got := resp.Header.Values("Access-Control-Allow-Origin"); len(got) != 1 || got[0] != "*" {
+					t.Errorf("Access-Control-Allow-Origin = %q, want one *", got)
+				}
+			})
+		}
+	}
+}
+
 // A failure that is not terminal keeps Kiro's status without streaming.
 func TestNonStreamOtherErrorsKeepKirosStatus(t *testing.T) {
 	for _, tc := range []struct {
