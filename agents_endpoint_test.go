@@ -28,7 +28,7 @@ func TestAgentsEndpointAndDashboard(t *testing.T) {
 
 	// /agents?session= returns the named agent.
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/agents?session="+session, nil))
+	mux.ServeHTTP(rec, proxyRequest("GET", "/agents?session="+session, nil))
 	if rec.Code != 200 {
 		t.Fatalf("/agents status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -48,14 +48,14 @@ func TestAgentsEndpointAndDashboard(t *testing.T) {
 
 	// /agents with no local files returns an empty (non-null) list.
 	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/agents?session=nope", nil))
+	mux.ServeHTTP(rec, proxyRequest("GET", "/agents?session=nope", nil))
 	if !strings.Contains(rec.Body.String(), `"agents":[]`) {
 		t.Fatalf("expected empty agents array, got %s", rec.Body.String())
 	}
 
 	// /dashboard embeds the Subagents card.
 	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/dashboard", nil))
+	mux.ServeHTTP(rec, proxyRequest("GET", "/dashboard", nil))
 	if !strings.Contains(rec.Body.String(), "Subagents") || !strings.Contains(rec.Body.String(), "loadAgents") {
 		t.Fatal("dashboard HTML missing the Subagents card / loader")
 	}

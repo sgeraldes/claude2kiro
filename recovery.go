@@ -624,21 +624,48 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// recoveryRequest builds the backend request for req on the same
-// conversation as the interrupted one.
-func recoveryRequest(req AnthropicRequest, token TokenData, conversationID string) (CodeWhispererRequest, []byte, error) {
-	cw := buildCodeWhispererRequest(req, token)
-	cw.ConversationState.ConversationId = conversationID
-	body, err := json.Marshal(cw)
-	return cw, body, err
+// kiroRejection is Kiro's answer to a recovery request when it is not a 200.
+type kiroRejection struct {
+	status int
+	body   []byte
 }
 
-// errContextTooLong is a recovery request that exceeded Kiro's input limit.
-var errContextTooLong = errors.New("the recovery request exceeds Kiro's input-size limit")
+// Error holds the whole answer, for the log.
+func (r *kiroRejection) Error() string {
+	return fmt.Sprintf("status %d: %s", r.status, strings.TrimSpace(string(r.body)))
+}
 
-// sendRecoveryRequest sends body to the backend with the same headers as any
-// request and returns the response when it is a 200.
-func sendRecoveryRequest(ctx context.Context, cfg *config.Config, token TokenData, body []byte) (*http.Response, error) {
+// recoveryFailureMessage tells the client that a recovery request failed for a
+// reason a resend may fix.
+func recoveryFailureMessage(err error) string {
+	cause := err.Error()
+	var rejection *kiroRejection
+	if errors.As(err, &rejection) {
+		cause = fmt.Sprintf("status %d: %s", rejection.status, clientDetail(rejection.body))
+	}
+	return "CodeWhisperer Error on the request that recovers an interrupted response: " + cause
+}
+
+// classifyRecoveryError is classifyKiroError for a failed recovery request sent
+// with token of identity ident. A 402 moves the proxy to the next identity, as
+// on a first request; when there is one the error is not terminal, because the
+// client's resend is served by it.
+func classifyRecoveryError(err error, ident identityRef, token TokenData, req rejectedRequest) (clientError, bool) {
+	var rejection *kiroRejection
+	if !errors.As(err, &rejection) {
+		return clientError{}, false
+	}
+	if isMonthlyQuotaExceeded(rejection.status, rejection.body) {
+		if _, _, req.quotaErr = switchToFallbackIdentity(ident, token); req.quotaErr == nil {
+			return clientError{}, false
+		}
+	}
+	return classifyKiroError(rejection.status, rejection.body, req)
+}
+
+// postRecoveryRequest sends body to the backend with the same headers as any
+// request.
+func postRecoveryRequest(ctx context.Context, cfg *config.Config, token TokenData, body []byte) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.Advanced.CodeWhispererEndpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -654,10 +681,7 @@ func sendRecoveryRequest(ctx context.Context, cfg *config.Config, token TokenDat
 	if resp.StatusCode != http.StatusOK {
 		errBody, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if resp.StatusCode == http.StatusBadRequest && isContextLengthExceeded(errBody) {
-			return nil, fmt.Errorf("%w: %s", errContextTooLong, strings.TrimSpace(string(errBody)))
-		}
-		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+		return nil, &kiroRejection{status: resp.StatusCode, body: errBody}
 	}
 	return resp, nil
 }

@@ -44,6 +44,14 @@ type identityRef struct {
 	Gen  uint64
 }
 
+// label is the identity to show: its name, or "default".
+func (i identityRef) label() string {
+	if i.Name == "" {
+		return profile.DefaultLabel
+	}
+	return i.Name
+}
+
 var (
 	identityMu  sync.Mutex
 	identityGen uint64
@@ -98,20 +106,30 @@ func tokenForRequest() (TokenData, identityRef, error) {
 // identity cannot serve requests any more. Kiro answers 402 with reason
 // MONTHLY_REQUEST_COUNT when the monthly credit pool is gone (verified against
 // the DFX5 account on 2026-09-17); no retry with the same token can succeed.
+// Any 402 counts, whatever its body says: Payment Required is about the
+// account, so another reason, or none, still means this identity cannot be
+// used and another one may.
 func isMonthlyQuotaExceeded(status int, body []byte) bool {
 	return status == 402
 }
 
 // quotaReason extracts the backend's reason from a 402 body, for logs.
 func quotaReason(body []byte) string {
-	var parsed struct {
-		Message string `json:"message"`
-		Reason  string `json:"reason"`
-	}
-	if err := json.Unmarshal(body, &parsed); err == nil && parsed.Reason != "" {
-		return parsed.Reason
+	if reason := structuredReason(body); reason != "" {
+		return reason
 	}
 	return strings.TrimSpace(string(body))
+}
+
+// structuredReason is the reason field of a backend error, "" without one.
+func structuredReason(body []byte) string {
+	var parsed struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return ""
+	}
+	return parsed.Reason
 }
 
 // identityHasToken reports whether a profile was ever logged in on this

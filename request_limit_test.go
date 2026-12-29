@@ -31,7 +31,7 @@ func TestRequestBodyLimit(t *testing.T) {
 				t.Cleanup(func() { maxRequestBytes = orig })
 
 				rec := httptest.NewRecorder()
-				buildServerMux(logger.NewLogger(10)).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+				buildServerMux(logger.NewLogger(10)).ServeHTTP(rec, proxyRequest(http.MethodPost, path, strings.NewReader(body)))
 				if rec.Code != tc.status {
 					t.Fatalf("status = %d, want %d; body %s", rec.Code, tc.status, rec.Body.String())
 				}

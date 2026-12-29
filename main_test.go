@@ -284,6 +284,12 @@ func TestIsInvalidBearerToken(t *testing.T) {
 		`{"message":"The bearer token included in the request is invalid.","reason":null}`,
 		`{"message":"Token expired"}`,
 		`{"error":"invalid_token"}`,
+		`{"message":"Invalid token"}`,
+		`{"message":"The security token included in the request is invalid."}`,
+		`{"message":"The security token included in the request is expired"}`,
+		`{"message":"The token has expired"}`,
+		`{"message":"Access token has expired"}`,
+		`{"message":"Please log in","__type":"com.amazon.coral.service#ExpiredTokenException"}`,
 	}
 	for _, b := range invalid {
 		if !isInvalidBearerToken([]byte(b)) {
@@ -296,6 +302,9 @@ func TestIsInvalidBearerToken(t *testing.T) {
 	denied := []string{
 		`{"message":"User is not authorized to access this resource","__type":"AccessDeniedException"}`,
 		`{"message":"You do not have access to the requested model"}`,
+		`{"message":"This token's user is not authorized to access the model","__type":"AccessDeniedException"}`,
+		`{"message":"Your plan has expired; the token limit of this model needs another one"}`,
+		`{"message":"The tool answered ExpiredTokenException","__type":"AccessDeniedException"}`,
 		``,
 	}
 	for _, b := range denied {
@@ -343,7 +352,7 @@ func TestResolveEndpoint(t *testing.T) {
 	mux := buildServerMux(logger.NewLogger(10))
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/resolve?model=glm-5", nil))
+	mux.ServeHTTP(rec, proxyRequest(http.MethodGet, "/resolve?model=glm-5", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /resolve status = %d, want 200", rec.Code)
 	}
@@ -356,7 +365,7 @@ func TestResolveEndpoint(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/resolve", nil))
+	mux.ServeHTTP(rec, proxyRequest(http.MethodGet, "/resolve", nil))
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("GET /resolve without model status = %d, want 400", rec.Code)
 	}

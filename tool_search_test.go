@@ -244,7 +244,7 @@ func TestToolSearchEndToEnd(t *testing.T) {
 					stream, toolJSON("HiddenTool", true), toolJSON("Read", false), noToolsUsed)
 				lg := logger.NewLogger(50)
 				rec := httptest.NewRecorder()
-				buildServerMux(lg).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body)))
+				buildServerMux(lg).ServeHTTP(rec, proxyRequest(http.MethodPost, "/v1/messages", strings.NewReader(body)))
 
 				bodies := log.all()
 				if len(bodies) == 0 {

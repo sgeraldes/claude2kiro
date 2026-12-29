@@ -180,16 +180,16 @@ gateway. Anthropic publica lo que el gateway tiene que cumplir. [doc] gateway-re
 | Requisito | Qué falla sin él | Estado en el proxy |
 |---|---|---|
 | API de Messages | Todo | Cumple [máquina] `buildServerMux` |
-| Reenviar `cache_control` | Cada turno paga el contexto entero | Lo traduce a `cachePoint` de Kiro [máquina] `main.go:2361` |
+| Reenviar `cache_control` | Cada turno paga el contexto entero | Lo traduce a `cachePoint` de Kiro [máquina] `main.go`, donde arma `cachePoint` |
 | Streaming sin buffer, con `ping` | La compactación se corta a los cinco minutos | Tiene keep-alive [máquina] `stream_keepalive.go`. Falta medirlo contra Desktop |
 | Objeto `usage` completo, con `cache_creation_input_tokens` y `cache_read_input_tokens` | La sesión cuenta mal y no compacta a tiempo | Cumple [máquina] `usageObject` en `main.go`. `input_tokens` sale del porcentaje de contexto que informa Kiro por el límite del catálogo; sin ese dato se estima por bytes. Medido el 24-dic-2026 con un pedido real: el porcentaje es relativo a ese límite (ver Resultados). Los dos campos de caché van en 0 porque Kiro no informa el uso de caché |
-| Errores del proveedor sin cambios | No se recupera de un contexto excedido ni de bloques de thinking rechazados | El de contexto excedido empieza con `prompt is too long` [máquina] `contextTooLongMessage` en `main.go`. El resto, a revisar |
-| Cabecera de contexto de 1M | Modelos marcados con 1M | A revisar |
-| Contenido del pedido sin cambios | Modelos con thinking preservado | El proxy traduce a otro formato. A revisar con `reasoning_history.go` |
+| Errores del proveedor sin cambios | No se recupera de un contexto excedido ni de bloques de thinking rechazados | Cumple desde `docs/specs/gateway-errores.md` [máquina]. El de contexto excedido es exactamente `prompt is too long: N tokens > M maximum`, que es lo que compara Claude Code 2.1.358 (`contextTooLongMessage` en `main.go`). Un error que no se reintenta sale con estado 400 si el stream no empezó (`writeError` en `stream_keepalive.go`), y los mismos errores salen con 400 sin streaming (`classifyKiroError` en `kiro_errors.go`). Los de sobrecarga siguen como evento dentro del stream. El proxy rechaza con 403 los pedidos que traen un origen de navegador distinto de `app://localhost` o de `localhost`, `127.0.0.1` y `[::1]`, y los que llegan con un `Host` que no sea uno de esos tres nombres (`guardLocal` en `origin.go`). Falta confirmar con Desktop real que su interfaz usa `app://localhost`: Milestone 2 |
+| Cabecera de contexto de 1M | Modelos marcados con 1M | Cumple [máquina]. El proxy no lee cabeceras del pedido, así que no la rechaza, y el límite sale del catálogo de Kiro. Lo fija `gateway_beta_test.go` |
+| Contenido del pedido sin cambios | Modelos con thinking preservado | Cumple por camino propio [máquina]. Kiro no habla la API de Anthropic: el proxy guarda el razonamiento en `reasoning_history.go` y, ante `THINKING_SIGNATURE_INVALID`, reenvía una vez sin razonamiento |
+| Revisión del modo Auto (`safeguards` y `safeguard_results`) | El modo Auto deja de aprobar acciones | No la da: Kiro no corre la revisión. El pedido no se rechaza y Claude Code clasifica localmente. Según la documentación, la comprobación local termina el 16-feb-2027. Milestone 6 |
 | Cabeceras y campos de tool search (`tool-search-tool-2025-10-19`, `tool_reference`) | Si el gateway rechaza con un estado distinto de 400 o 422, falla cada mensaje | Traduce los campos [máquina] `tool_search.go`: una herramienta con `defer_loading` llega a Kiro cuando un `tool_reference` la nombra o el modelo ya la llamó. Se apaga con `advanced.tool_search`. La cabecera se ignora y no causa rechazo |
-| Valor `per-turn-control-2026-07-01` en `anthropic-beta` | Mensajes en modelos nuevos | No aparece [máquina] |
-| Revisión del modo Auto | Modo Auto y revisión de comandos en modo Manual | No aparece [máquina] |
-| `POST /v1/messages/count_tokens` | A medir | Contesta una estimación por bytes, sin las herramientas diferidas y sin llamar a Kiro [máquina] `count_tokens.go`. Acepta `OPTIONS` con el mismo CORS que `/v1/models`. Desktop lo nombra una vez [código] |
+| Valor `per-turn-control-2026-07-01` en `anthropic-beta` | Mensajes en modelos nuevos | El proxy lo acepta y lo ignora [máquina] `gateway_beta_test.go`. Qué campos agrega al pedido se ve en el Milestone 2 |
+| `POST /v1/messages/count_tokens` | A medir | Contesta una estimación por bytes, sin las herramientas diferidas y sin llamar a Kiro [máquina] `count_tokens.go`. Acepta `OPTIONS` de los orígenes permitidos, igual que `/v1/models`. Desktop lo nombra una vez [código] |
 | `GET /v1/models` con metadatos | Selector de modelos y ventana de contexto | Cumple, con `max_input_tokens` [máquina] `models.go:734` |
 | Herramienta de servidor `web_search` | Búsqueda web | No existe. Alternativa sin tocar el proxy: servidor `websearch` incluido en Desktop, vía `managedMcpServers`, con Brave, Tavily, Exa o un servidor propio [doc] web-tools |
 
@@ -376,7 +376,7 @@ documenta, sin tocar la autenticación de Desktop ni las cuentas reales.
 | Milestone 3 | `claude2kiro desktop` escribe una entrada ampliada: nombre del despliegue, modelos y esfuerzo, costo en créditos, línea de estado, `desktopHome`, y las claves de la sección 1.4 que Sebastián elija. Tests sobre la entrada generada | Milestone 2. Decisión de Sebastián sobre las claves de seguridad y sobre la máquina virtual |
 | Milestone 4 | Conformidad de gateway en el proxy: `usage` con campos de caché, reenvío de errores, `count_tokens`, cabeceras beta de tool search y de control por turno con rechazo 400 cuando no se soportan, cabecera de 1M. Un test por requisito | Milestone 2 para ordenar por impacto. Independiente del Milestone 3 |
 | Milestone 5 | Búsqueda web: servidor `websearch` incluido por `managedMcpServers`, o herramienta `web_search` en el proxy | Milestone 3. Si se usa un proveedor de búsqueda, Sebastián elige cuál y carga la clave |
-| Milestone 6 | Modo Auto: revisión del lado del gateway y `autoModeClassifierModel` | Milestone 4 |
+| Milestone 6 | Modo Auto: revisión del lado del gateway y `autoModeClassifierModel`. Hoy funciona por la comprobación local de Claude Code, que según la documentación termina el 16-feb-2027 | Milestone 2, para capturar un pedido con `safeguards`. Decisión de Sebastián sobre quién corre la revisión |
 | Milestone 7 | Paridad de Code: marketplaces de plugins propios en `allowedPluginMarketplaces`, servidores MCP en `managedMcpServers`, ajustes de Claude Code por `claudeCodeSettings` | Milestone 3 |
 | Milestone 8 | Evaluación de (d): medir si Desktop en 1p respeta un `ANTHROPIC_BASE_URL` local en las sesiones de Code | Decisión de Sebastián. Independiente del resto |
 | Milestone 9 | `doctor` revisa la entrada ampliada, `docs\USAGE.md` actualizado, release | Milestones 3 a 7 |
@@ -447,8 +447,10 @@ o Desktop en modo gateway.
 - Todo el comportamiento de 3p en la versión 19 sale del código y de la documentación. No hubo un
   arranque. Lo cubre el Milestone 2.
 - El significado exacto de `default:{displayOnly:X}` en el esquema.
-- Las filas de la tabla 1.5 que siguen "a revisar": errores del proveedor distintos del contexto
-  excedido, cabecera de contexto de 1M y contenido del pedido con thinking preservado.
+- El formato de `safeguards` y de `safeguard_results`. No está documentado y en los logs del proxy no
+  hay ningún pedido que lo traiga. Sale de un pedido real de Desktop en modo Auto, en el Milestone 2.
+- Cómo se comporta Claude Code si los errores de sobrecarga salen con estado 529 en vez de un evento
+  dentro del stream. Se mide con Kiro saturado.
 - Si las banderas de (d) están encendidas en las otras cuentas de Sebastián. La cuenta activa el
   24-dic-2026 no las tiene.
 - Las rutas de `/api/organizations/{org}/...` no se relevaron una por una. Solo harían falta para (c).

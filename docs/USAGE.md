@@ -345,13 +345,49 @@ answers it instead.
 
 A request over 256 MB is refused with a `413` (`request_too_large`).
 
-When a conversation exceeds Kiro's input limit the error starts with
-`prompt is too long`, which Claude Code recognizes. Run `/compact` or `/clear`
-and retry.
+When a conversation exceeds Kiro's input limit the error is exactly
+`prompt is too long: N tokens > M maximum`, which Claude Code recognizes and
+uses to decide how much to trim. `N` is an estimate from the size of the request
+and `M` the model's limit in the catalog. If the error reaches you, run
+`/compact` or `/clear` and retry; removing unused MCP servers also makes every
+request smaller. The proxy's log repeats this advice on the error line.
+
+An error that a retry cannot fix (context exceeded, unknown model, invalid
+request, access denied or another refusal by Kiro, rejected reasoning signature,
+no credits left, an interrupted response that could not be recovered) is an HTTP `400` and shows as
+`400` in the dashboard, with and without streaming. If a stream had already
+started, a keepalive ping included, the error arrives inside it and the
+dashboard shows `200`. The same errors apply when Kiro rejects the request that
+recovers an interrupted response.
+
+From a browser, only Claude Desktop (`app://localhost`) and pages served from
+`localhost`, `127.0.0.1` or `[::1]`, on any valid port, can use the proxy. A request
+from any other page gets a `403` (`permission_error`), so a site you visit cannot
+spend your credits. Claude Code, curl and the SDKs send no `Origin` header and
+are not affected.
+
+Every client has to call the proxy as `localhost`, `127.0.0.1` or `[::1]`. A
+request to any other host name, such as an entry in your hosts file or
+`host.docker.internal`, gets a `403` that names the host.
+
+An error message quotes up to 500 bytes of Kiro's answer, and none of it when the
+answer is not a JSON object, such as the page of a corporate firewall. The proxy's
+log has the whole answer. A `403` like that, or an empty one, is treated as
+temporary, so the client may retry it; a `403` that Kiro explains is final. If the
+token expires while an interrupted
+response is being recovered, the proxy renews it and continues.
 
 The live web dashboard (`claude2kiro credits --web`) charts credit history,
 burn rate, and projected runout from samples recorded every 15 minutes while
 the proxy runs.
+
+### Auto mode
+
+Kiro does not run the safety review that Claude Code's auto mode asks the
+provider for. The proxy accepts those requests and answers without a review
+result, and Claude Code checks the actions itself for the rest of the session.
+According to Anthropic's documentation that local check ends on 2027-02-16; from
+then on, actions that need a review wait for your approval or are refused.
 
 ## Troubleshooting
 

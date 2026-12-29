@@ -27,13 +27,17 @@ var streamWriteTimeout = defaultStreamWriteTimeout
 // errStreamClientGone is returned by writes after one write failed.
 var errStreamClientGone = errors.New("stream client gone: an earlier write failed")
 
+// errResponseEnded is returned by writes after writeError answered the request.
+var errResponseEnded = errors.New("the response already ended with an error")
+
 // keepaliveWriter is the ResponseWriter of a streaming response. It serializes
 // every write and, from its own goroutine, writes a ping whenever nothing has
 // been written for the interval. Every write and flush runs under a write
 // deadline of streamWriteTimeout. The first write or flush that fails (the
 // deadline passed, or the connection broke) marks the client gone: onGone is
 // called once and nothing more is written. Callers must write whole SSE frames
-// in one Write, and must call stop before the handler returns.
+// in one Write, and must call stop before the handler returns. Until something
+// is written the response can still be a plain HTTP error (writeError).
 type keepaliveWriter struct {
 	mu           sync.Mutex
 	w            http.ResponseWriter
@@ -41,6 +45,9 @@ type keepaliveWriter struct {
 	writeTimeout time.Duration
 	onGone       func()
 	gone         bool
+	status       int  // the status the client got, 0 while nothing was sent
+	flushed      bool // a flush succeeded, so the status left the buffers
+	ended        bool // writeError took the response; nothing more may be written
 	lastWrite    time.Time
 
 	done     chan struct{}
@@ -69,6 +76,10 @@ func (k *keepaliveWriter) Header() http.Header { return k.w.Header() }
 func (k *keepaliveWriter) WriteHeader(status int) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.ended {
+		return
+	}
+	k.commit(status)
 	k.w.WriteHeader(status)
 }
 
@@ -78,8 +89,53 @@ func (k *keepaliveWriter) Write(p []byte) (int, error) {
 	if k.gone {
 		return 0, errStreamClientGone
 	}
+	if k.ended {
+		return 0, errResponseEnded
+	}
 	k.lastWrite = time.Now()
 	return k.writeLocked(p)
+}
+
+// writeError answers the request with a plain HTTP error, a JSON body instead
+// of an event stream, when nothing has been sent yet. It runs under the lock
+// the pings take, so a ping goes out either before it, and then the stream has
+// started and this returns false, or never. True means the response is taken:
+// the error went out, or its write failed and the client is gone (sentStatus
+// is then 0). Either way the caller must not send an SSE event after it.
+func (k *keepaliveWriter) writeError(status int, body []byte) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.gone || k.status != 0 {
+		return false
+	}
+	k.ended = true
+	h := k.w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Del("Cache-Control")
+	h.Del("Connection")
+	k.commit(status)
+	k.w.WriteHeader(status)
+	// A failed write marks the client gone, as for a ping, and that takes the
+	// status back.
+	if _, err := k.writeLocked(body); err == nil {
+		k.flushLocked()
+	}
+	return true
+}
+
+// sentStatus is the HTTP status the client got, 0 when nothing was sent.
+func (k *keepaliveWriter) sentStatus() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.status
+}
+
+// commit records the status of the first thing sent; later ones do not change
+// what the client got. Callers hold mu.
+func (k *keepaliveWriter) commit(status int) {
+	if k.status == 0 {
+		k.status = status
+	}
 }
 
 func (k *keepaliveWriter) Flush() {
@@ -98,6 +154,7 @@ func (k *keepaliveWriter) writeLocked(p []byte) (int, error) {
 		k.markGone()
 		return n, err
 	}
+	k.commit(http.StatusOK)
 	k.setDeadline(time.Time{})
 	return n, nil
 }
@@ -111,6 +168,8 @@ func (k *keepaliveWriter) flushLocked() {
 		k.markGone()
 		return
 	}
+	k.commit(http.StatusOK) // a flush sends the headers
+	k.flushed = true
 	k.setDeadline(time.Time{})
 }
 
@@ -127,12 +186,21 @@ func (k *keepaliveWriter) setDeadline(t time.Time) bool {
 }
 
 // markGone records that the client is unreachable and tells the handler once.
-// Callers hold mu.
+// A status that was never flushed did not reach the client, so it is taken
+// back: net/http buffers a small write, and only its flush shows the broken
+// connection. A write larger than that buffer goes out at once, so when the next
+// write fails before any flush, the log says 499 although the client may have
+// received a 200. That is accepted: every event is flushed right after it is
+// written, the client is gone either way, and net/http does not tell how much
+// of the buffer went out. Callers hold mu.
 func (k *keepaliveWriter) markGone() {
 	if k.gone {
 		return
 	}
 	k.gone = true
+	if !k.flushed {
+		k.status = 0
+	}
 	if k.onGone != nil {
 		k.onGone()
 	}
@@ -163,7 +231,7 @@ func (k *keepaliveWriter) pingLoop(interval time.Duration) {
 func (k *keepaliveWriter) pingIfSilent(interval time.Duration) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.gone || time.Since(k.lastWrite) < interval {
+	if k.gone || k.ended || time.Since(k.lastWrite) < interval {
 		return
 	}
 	k.lastWrite = time.Now()

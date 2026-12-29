@@ -348,7 +348,7 @@ The proxy recovers an interrupted response the way the Kiro clients do (`recover
 - An attempt counts as interrupted when reading it fails with a transport error (Kiro's idle cut is an HTTP/2 `RST_STREAM`), or when it ends inside a frame after at least `network.backend_idle_cut_after` (default 230s) of silence, or when it stops at `MAX_TOKENS` with a tool call still open. A malformed frame, or a body that ends inside a frame at once, is a failed answer as before.
 - **Path 1** (`[WRN] Interrupted response ... path 1`): no tool frame and no text yet. The same request is sent again after 400 to 600 ms.
 - **Path 2** (`[WRN] Interrupted response ... path 2`): text was already sent, or a tool frame arrived, or the output limit cut a tool call. The request is extended with an assistant turn (the attempt's text and its tool calls, each input completed into valid JSON by `jsonCompletionSuffix`) and a user turn: a failed tool result per tool call, or, without one, Kiro's "The previous response was interrupted. Continue from the recorded response; do not repeat completed work." The tool result texts are Kiro's, adapted to Claude Code's tools: a `Write`, `Edit`, `MultiEdit` or `NotebookEdit` cut after at least 2,000 input characters gets "The connection was interrupted while this tool call was still streaming its content for <path>; about N argument characters had arrived. This interrupted call did not write anything. Retry with less input per call: write the first part of the file with Write (at most about 50 lines), then add the rest with several small Edit calls. Do not repeat parts already written successfully by earlier calls."; a file write cut by the idle limit gets the same guidance whatever arrived of it ("The connection was interrupted while this tool call was still producing its content for <path>: the backend closes a response after about 240 seconds without output, and the input of this call took longer than that to produce. This interrupted call did not write anything." and the split guidance), because Kiro holds a Write's content back and only the `file_path` (128 characters in the live run) has arrived, which under the 2,000-character rule alone gave the generic text and the model sent the same whole-file Write twice more; a call cut by the output limit gets Kiro's truncation text with the same guidance; any other call "The tool was NOT executed because its input stream was interrupted. Review the completed tool results and decide the next step." The extended request goes to the same conversationId, and its answer streams to the client as the rest of the same message (pings continue meanwhile; the open text block is closed first).
-- **Path 3** (`[ERR] Interrupted response ... path 3`): the switch is off, or 3 recoveries were already made. After 3 recoveries, after an idle cut, or after a cut by the output limit, the client gets an error it does not resend, because sending the same request again ends the same way: a non-retryable `invalid_request_error` event on a stream, a `400 invalid_request_error` without streaming. With the switch off, a stream broken some other way (no idle silence) still fails as `overloaded_error`, which Claude Code resends, and without streaming as `500 api_error`.
+- **Path 3** (`[ERR] Interrupted response ... path 3`): the switch is off, or 3 recoveries were already made. After 3 recoveries, after an idle cut, or after a cut by the output limit, the client gets an error it does not resend, because sending the same request again ends the same way: a non-retryable `invalid_request_error`, sent on a stream as described in Errors on a streaming request below and as a `400` without streaming. With the switch off, a stream broken some other way (no idle silence) still fails as `overloaded_error`, which Claude Code resends, and without streaming as `500 api_error`.
 - The hidden exchange (the turns of path 2 and the texts the client received during interrupted attempts) is stored per session and conversation, keyed by the tool use ids of the message the client recorded for that response, or by its text when it has none; at most 256 entries and 16 MiB together (the oldest go first), six hours each. Without streaming, each attempt's text stays its own text block in the answer, as on the stream path, so the next request can move the first one into the hidden turn whole. Every later request of the conversation gets the exchange back in its history before that message, with those texts moved into the hidden turns, so every tool result in the history answers a tool use before it. The request metrics line counts it as `recoveredTurns=N`. The credits of every attempt are logged, on both paths.
 
 #### Usage
@@ -373,7 +373,7 @@ Kiro's percentage is relative to the catalog's `maxInputTokens`. Measured on 202
 
 With `advanced.anthropic_direct` on, the request is forwarded to Anthropic's own `/v1/messages/count_tokens` and the client gets that answer unchanged, as `/v1/messages` does in that mode.
 
-The request and its answer are logged like those of `/v1/messages`, so they show in the dashboard. CORS works as on `/v1/models`: every answer carries `Access-Control-Allow-Origin: *`, and `OPTIONS` gets a `204` that allows `POST, OPTIONS` (`GET, OPTIONS` on `/v1/models`) and the headers named in `Access-Control-Request-Headers`. When the preflight names none it allows `content-type`, `authorization`, `x-api-key`, `anthropic-version` and `anthropic-beta`.
+The request and its answer are logged like those of `/v1/messages`, so they show in the dashboard. CORS works as on every other route (see [Requests from a browser](#requests-from-a-browser)).
 
 Errors use the Anthropic envelope. The type is `invalid_request_error` for a `405` (any method other than POST and OPTIONS) and for a `400` (a body that does not parse or has no `model` or no `messages`).
 
@@ -395,7 +395,60 @@ In the tool result Kiro receives, each `tool_reference` becomes a line of text, 
 
 ### Context exceeded
 
-When Kiro rejects a request because it is too long, the client gets an `invalid_request_error` whose message starts with `prompt is too long`, the words Claude Code recognizes, followed by what to do. Streaming sends it as an `error` event and non-streaming as a `400`. A recovery request that exceeds the limit gets the same error.
+When Kiro rejects a request because it is too long, the client gets an `invalid_request_error` whose whole message is
+
+```
+prompt is too long: N tokens > M maximum
+```
+
+Claude Code matches that text and reads both numbers to know how much to trim, so the proxy adds nothing to it. Kiro's rejection carries no numbers. `M` is the model's `maxInputTokens` in the live catalog and `N` is the size of the rejected request in bytes / 4, raised to `M + 1` when the estimate falls short. When the catalog has no limit for the model, `M` is the estimate minus one. A recovery request that exceeds the limit gets the same error, with its own size. The advice for a person (`/compact`, `/clear`, fewer MCP servers) is on the error line in the log.
+
+The error is a `400`, except on a stream that has already started (next section).
+
+### Errors on a streaming request
+
+An error the client must not resend (`invalid_request_error`: context exceeded, unknown model, invalid body, access denied or any other refusal Kiro explains in a `403`, a rejected reasoning signature that the one resend without reasoning did not fix, no credits left on any identity, a rejected bearer token with no identity left, an interrupted response that recovery cannot complete) goes out as a plain HTTP `400` with `Content-Type: application/json` and the Anthropic envelope when the proxy has sent nothing yet. Once the stream has started, the `200` is already out and the same envelope goes as an SSE `error` event. A keepalive `ping` also starts the stream, so a rejection that takes longer than `network.stream_keepalive_interval` to arrive is an event.
+
+A retryable error (`overloaded_error`) is always an SSE event on a `200`, first or not.
+
+Without streaming, Kiro's rejections that a resend cannot fix (context exceeded, unknown model, invalid body, access denied and the other explained `403`s, reasoning signature, no credits left) get the same `400`, type and message: both paths take them from `classifyKiroError` (`kiro_errors.go`), so Kiro's own `402` or `403` does not reach the client in those cases. Kiro's other errors, a rejected bearer token included, keep Kiro's status with the type `api_error`.
+
+A `403` whose body is a JSON object is Kiro's own refusal and a resend does not fix it, unless it describes a rejected token. When it names `AccessDeniedException` in `__type` or `reason`, the message says that the model is usually not available on the account or plan; otherwise it says that Kiro refused the request. A `403` with any other body, such as an empty one or the HTML page of a firewall, stays retryable.
+
+A `403` describes a rejected token when its `__type` contains `ExpiredToken`, or when its text says `bearer token`, `security token`, `invalid token`, `token is invalid`, `token expired`, `token has expired` or `invalid_token`, in any case. The word token alone does not count. Any `402` counts as no credits left, whatever its body says.
+
+The client message quotes at most 500 bytes of Kiro's answer and says when it was cut. An answer that is not a JSON object is not quoted. The log has the whole answer in both cases.
+
+The request that recovers an interrupted response is treated the same way. A rejection that a resend cannot fix gets the type and message a first request gets: a `400` without streaming, and an `error` event once the stream has started. If Kiro rejects a reasoning signature in it, it is resent without reasoning; that resend happens once per client request, counting the first request and every recovery, and no reasoning is sent again after it. If Kiro rejects the bearer token, the request is resent with the token of the current identity or with a refreshed one, and each set of credentials is refreshed once per client request. If the identity runs out of credits and another one is available, the proxy moves to that identity and the error stays retryable, so the client's resend is served. Any other failure of that request is an `overloaded_error` event, or a `502` `api_error` without streaming.
+
+The log and the dashboard record the status that was sent. A client that leaves before the first byte is recorded as `499`, as without streaming.
+
+### Requests from a browser
+
+Any page open in the user's browser can reach a local port, so the proxy checks the `Host` and `Origin` headers of every request, on every route, before doing anything else (`guardLocal`, in `origin.go`).
+
+`Host` must be `localhost`, `127.0.0.1` or `[::1]`, with a port from 1 to 65535 or none. Any other host, an empty one included, gets a `403` with a `permission_error` that names it. A request line with a full URL is checked by the host of that URL, which replaces the header. This stops a site that points its own domain at `127.0.0.1`: for the browser its requests are same-origin, so a `GET` carries no `Origin` and the page could read the answer. The proxy listens only on `127.0.0.1`, so a client that reaches it through another name, such as an entry in the hosts file or `host.docker.internal`, has to send one of those three hosts.
+
+| `Origin` | Result |
+|---|---|
+| None (Claude Code, curl, SDKs) | Served, without CORS headers |
+| `app://localhost` (Claude Desktop) | Served |
+| `http` or `https` on `localhost`, `127.0.0.1` or `[::1]`, with a port from 1 to 65535 or none | Served |
+| Anything else, `null` included | `403` with a `permission_error` that names the origin, without CORS headers |
+
+In both headers the host is compared whole, so `localhost.evil.example` is refused, and so are other spellings of the same address (`127.1`, `localhost.`). When a request has several `Origin` headers, all of them must be allowed. The `403` and its log line quote the refused value with control characters escaped, cut to 200 bytes. The check covers a `POST` that the browser sends without a preflight.
+
+For an allowed origin, answers carry `Access-Control-Allow-Origin` with that origin and `Vary: Origin`. This applies to `/v1/messages`, `/v1/messages/count_tokens`, `/v1/models`, `/credits`, `/credits/history` and `/resolve`, successes and errors, with and without streaming, including the ones given before Kiro is asked. `/agents`, `/health` and `/dashboard` send no CORS headers. In Anthropic direct mode the CORS headers of Anthropic's answer are replaced by the proxy's.
+
+`OPTIONS` gets a `204` on `/v1/messages` and `/v1/messages/count_tokens` (`POST, OPTIONS`) and on `/v1/models` (`GET, OPTIONS`). It allows the headers named in `Access-Control-Request-Headers`, or `content-type`, `authorization`, `x-api-key`, `anthropic-version` and `anthropic-beta` when it names none.
+
+The local server that waits for the browser during an Enterprise login makes the same check, so another site cannot end a login in progress. The browser comes back to it with a plain `GET` to `127.0.0.1`, which passes.
+
+### Beta headers and auto mode
+
+The proxy does not read `anthropic-beta`. Values such as `context-1m-2025-08-07`, `dangerous-tool-use-2026-09-03` and `per-turn-control-2026-07-01` are accepted and change nothing; the input limit is the one in Kiro's catalog.
+
+In auto mode Claude Code adds a `safeguards` object to the request and expects `safeguard_results` in the answer. The provider runs that review and Kiro has none, so the proxy ignores the field and answers without `safeguard_results`. Claude Code then classifies the actions itself for the rest of the session. According to Anthropic's documentation that local check stops being available on 2027-02-16; from then on, actions that need a review wait for approval or are refused.
 
 ## Credit-Efficiency Optimizations
 

@@ -18,7 +18,7 @@ func countTokens(t *testing.T, method, body string) *httptest.ResponseRecorder {
 	var hits int32
 	streamTestSetup(t, func(w http.ResponseWriter, r *http.Request) { atomic.AddInt32(&hits, 1) })
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(method, "/v1/messages/count_tokens?beta=true", strings.NewReader(body))
+	req := proxyRequest(method, "/v1/messages/count_tokens?beta=true", strings.NewReader(body))
 	buildServerMux(logger.NewLogger(10)).ServeHTTP(rec, req)
 	if n := atomic.LoadInt32(&hits); n != 0 {
 		t.Errorf("the backend received %d requests, want none", n)
@@ -183,17 +183,18 @@ func TestRecoveredTurnsLookupKeepsTheEvictionOrder(t *testing.T) {
 	}
 }
 
-// Both endpoints a browser may call answer a preflight that lets its headers
+// The API endpoints a browser may call answer a preflight that lets its headers
 // through.
 func TestCORSPreflight(t *testing.T) {
 	streamTestSetup(t, func(w http.ResponseWriter, r *http.Request) { t.Error("the backend received a request") })
 	mux := buildServerMux(logger.NewLogger(10))
-	for path, methods := range map[string]string{countTokensPath: "POST, OPTIONS", "/v1/models": "GET, OPTIONS"} {
+	for path, methods := range map[string]string{"/v1/messages": "POST, OPTIONS", countTokensPath: "POST, OPTIONS", "/v1/models": "GET, OPTIONS"} {
 		for requested, allowed := range map[string]string{
 			"":                            "content-type, authorization, x-api-key, anthropic-version, anthropic-beta",
 			"content-type,x-stainless-os": "content-type,x-stainless-os",
 		} {
-			req := httptest.NewRequest(http.MethodOptions, path, nil)
+			req := proxyRequest(http.MethodOptions, path, nil)
+			req.Header.Set("Origin", desktopOrigin)
 			if requested != "" {
 				req.Header.Set("Access-Control-Request-Headers", requested)
 			}
@@ -203,7 +204,7 @@ func TestCORSPreflight(t *testing.T) {
 				t.Errorf("%s: preflight = %d, want 204", path, rec.Code)
 			}
 			for header, want := range map[string]string{
-				"Access-Control-Allow-Origin":  "*",
+				"Access-Control-Allow-Origin":  desktopOrigin,
 				"Access-Control-Allow-Methods": methods,
 				"Access-Control-Allow-Headers": allowed,
 			} {
@@ -212,12 +213,6 @@ func TestCORSPreflight(t *testing.T) {
 				}
 			}
 		}
-	}
-}
-
-func TestCountTokensAnswerAllowsAnyOrigin(t *testing.T) {
-	if got := countTokens(t, http.MethodPost, `{"model":"m","messages":[{"role":"user","content":"hi"}]}`).Header().Get("Access-Control-Allow-Origin"); got != "*" {
-		t.Errorf("answer Access-Control-Allow-Origin = %q, want *", got)
 	}
 }
 
