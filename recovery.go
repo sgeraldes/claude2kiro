@@ -624,15 +624,6 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// recoveryRequest builds the backend request for req on the same
-// conversation as the interrupted one.
-func recoveryRequest(req AnthropicRequest, token TokenData, conversationID string) (CodeWhispererRequest, []byte, error) {
-	cw := buildCodeWhispererRequest(req, token)
-	cw.ConversationState.ConversationId = conversationID
-	body, err := json.Marshal(cw)
-	return cw, body, err
-}
-
 // kiroRejection is Kiro's answer to a recovery request when it is not a 200.
 type kiroRejection struct {
 	status int
@@ -653,28 +644,6 @@ func recoveryFailureMessage(err error) string {
 		cause = fmt.Sprintf("status %d: %s", rejection.status, clientDetail(rejection.body))
 	}
 	return "CodeWhisperer Error on the request that recovers an interrupted response: " + cause
-}
-
-// sendRecoveryRequest sends the recovery request cw, whose marshalled form is
-// body. Like a first request, it is resent once without its reasoning when
-// Kiro rejects a signature. It returns the response when it is a 200, a
-// *kiroRejection when Kiro answered anything else, and the body last sent.
-func sendRecoveryRequest(ctx context.Context, cfg *config.Config, token TokenData, cw *CodeWhispererRequest, body []byte, logInfo func(string)) (*http.Response, []byte, error) {
-	resp, err := postRecoveryRequest(ctx, cfg, token, body)
-	var rejection *kiroRejection
-	if !errors.As(err, &rejection) || rejection.status != http.StatusBadRequest || !isThinkingSignatureInvalid(rejection.body) || cw.reasoning.turns == 0 {
-		return resp, body, err
-	}
-	turns, size := cw.reasoning.turns, cw.reasoning.bytes
-	reasoningStore.Evict(cw.stripReasoning()...)
-	stripped, err := json.Marshal(cw)
-	if err != nil {
-		return nil, body, err
-	}
-	logInfo(fmt.Sprintf("THINKING_SIGNATURE_INVALID on a recovery request convId=%s — resending once without the reasoning of %d turns (%d bytes); those turns are forgotten",
-		shortID(cw.ConversationState.ConversationId), turns, size))
-	resp, err = postRecoveryRequest(ctx, cfg, token, stripped)
-	return resp, stripped, err
 }
 
 // classifyRecoveryError is classifyKiroError for a failed recovery request sent

@@ -5298,6 +5298,11 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 	convID := shortID(cwReq.ConversationState.ConversationId)
 	var readErr error
 	var silence time.Duration // how long the backend had been silent when the read failed
+	recovery := &recoverySender{
+		cfg: cfg, token: &token, ident: &ident, cw: &cwReq, body: &cwReqBody,
+		reasoningStripped: &reasoningStripped, switches: &switches, maxSwitches: maxSwitches,
+		refreshedFor: refreshedFor, adopt: adopt, logInfo: lg.LogInfo, logError: lg.LogError,
+	}
 	for recoveries := 0; ; {
 		backendBody := newLastReadReader(resp.Body, time.Now()) // the headers just arrived
 		body := io.TeeReader(backendBody, &rawResp)
@@ -5364,12 +5369,10 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 				hidden.LeadTexts = append(hidden.LeadTexts, text)
 			}
 			currentReq = extendedRequest(currentReq, turns)
-			next, body, err := recoveryRequest(currentReq, token, cwReq.ConversationState.ConversationId)
-			if err != nil {
+			if err := recovery.prepare(currentReq); err != nil {
 				sendErrorEvent(w, flusher, "Failed to serialize request", err)
 				return ""
 			}
-			cwReq, cwReqBody = next, body
 			what = describeRecovery(tools)
 		}
 		lg.LogWarn(fmt.Sprintf("Interrupted response convId=%s (%s), backend silent %s, %s since sent, after %d events - path %s, recovery %d of %d: %s",
@@ -5379,8 +5382,7 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 		resp = nil
 		logMetering()
 		sentAt = time.Now()
-		next, sentBody, err := sendRecoveryRequest(ctx, cfg, token, &cwReq, cwReqBody, lg.LogInfo)
-		cwReqBody = sentBody
+		next, err := recovery.send(ctx)
 		if err != nil {
 			if clientGone("before the recovery request was answered") {
 				return ""
@@ -7891,11 +7893,7 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 	maxSwitches := len(cfg.Auth.FallbackProfiles) + 1
 	switches := 0
 	refreshedFor := map[string]bool{}
-	// every retry after a rejected bearer counts (a switch, a refresh, an
-	// adoption of credentials another process wrote), so a file that keeps
-	// changing under the request cannot keep it going
-	const bearerRetriesPerIdentity = 3
-	bearerRetries := 0
+	bearerRetries := 0         // see bearerRetriesPerIdentity
 	reasoningStripped := false // the request was resent once without its reasoning
 	var readErr error          // the 200 response broke while it was read
 	var silence time.Duration  // how long the backend had been silent then
@@ -8042,6 +8040,11 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 	var finalTools []*heldTool
 	var allText strings.Builder
 	convID := shortID(cwReq.ConversationState.ConversationId)
+	recovery := &recoverySender{
+		cfg: cfg, token: &token, ident: &ident, cw: &cwReq, body: &cwReqBody,
+		reasoningStripped: &reasoningStripped, switches: &switches, maxSwitches: maxSwitches,
+		refreshedFor: refreshedFor, adopt: adopt, logInfo: logInfo, logError: logError,
+	}
 	for recoveries := 0; ; {
 		if usageMsg := formatMeteringUsage(parser.ParseMeteringEvents(cwRespBody)); usageMsg != "" && lg != nil {
 			lg.LogInfo(fmt.Sprintf("%s [%s:%s]", usageMsg, sessionID, requestID))
@@ -8112,19 +8115,16 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 				hidden.LeadTexts = append(hidden.LeadTexts, text)
 			}
 			currentReq = extendedRequest(currentReq, turns)
-			next, body, berr := recoveryRequest(currentReq, token, cwReq.ConversationState.ConversationId)
-			if berr != nil {
-				return writeNonStreamError(w, lg, http.StatusInternalServerError, "api_error", fmt.Sprintf("Failed to serialize request: %v", berr))
+			if err := recovery.prepare(currentReq); err != nil {
+				return writeNonStreamError(w, lg, http.StatusInternalServerError, "api_error", fmt.Sprintf("Failed to serialize request: %v", err))
 			}
-			cwReq, cwReqBody = next, body
 			what = describeRecovery(tools)
 		}
 		logWarn(fmt.Sprintf("Interrupted response (non-stream) convId=%s (%s), backend silent %s, %s since sent, %d bytes - path %s, recovery %d of %d: %s",
 			convID, cause, silence.Round(time.Millisecond), time.Since(sentAt).Round(time.Millisecond), len(cwRespBody),
 			recoveryPath(kind, text), recoveries, maxRecoveries, what))
 		sentAt = time.Now()
-		next, sentBody, serr := sendRecoveryRequest(ctx, cfg, token, &cwReq, cwReqBody, logInfo)
-		cwReqBody = sentBody
+		next, serr := recovery.send(ctx)
 		if serr != nil {
 			if ctx.Err() != nil {
 				return statusClientClosedRequest
