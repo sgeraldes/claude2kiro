@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/sgeraldes/claude2kiro/internal/config"
 	"github.com/sgeraldes/claude2kiro/internal/profile"
 )
 
@@ -19,5 +20,8 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "%s=%q is set in the environment: this test suite runs as the unnamed profile. Unset it and run again.\n", profile.EnvVar, v)
 		os.Exit(2)
 	}
+	// Without this, the first test to read the config loads the developer's
+	// own, whose fallback profiles change how often a request is resent.
+	config.Set(config.Default())
 	os.Exit(m.Run())
 }
