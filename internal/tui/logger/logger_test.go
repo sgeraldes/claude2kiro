@@ -343,7 +343,7 @@ func TestDeltaSessionMapBounded(t *testing.T) {
 	hist := strings.Repeat("x", 600)
 	for i := 0; i < maxDeltaSessions+50; i++ {
 		sid := fmt.Sprintf("sess%05d", i)
-		lg.LogRequest("m", "POST", "/v1/messages", `{"h":"`+hist+`"}`, sid, "", 0, 0)
+		lg.LogRequest("m", "POST", "/v1/messages", "", `{"h":"`+hist+`"}`, sid, "", 0, 0)
 	}
 	lg.mu.RLock()
 	n := len(lg.lastReqBody)
@@ -365,5 +365,43 @@ func TestWarnLineRoundTrips(t *testing.T) {
 	}
 	if entry.Body != "Idle cut convId=43fc2462 resent" {
 		t.Fatalf("body = %q", entry.Body)
+	}
+}
+
+// The headers of a request line read back apart from the path and the body,
+// with a session or without one, and the next request's delta still finds its
+// history.
+func TestRequestHeadersRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	lg := NewLogger(10)
+	if err := lg.EnableFileLogging(dir); err != nil {
+		t.Fatal(err)
+	}
+	const headers = `beta="a-1,b-2" origin="app://localhost" ua="Claude: [x] (y)"`
+	hist := `{"messages":["` + strings.Repeat("history ", 200)
+	want := []LogEntry{
+		{SessionID: "sess0001", Headers: headers, Body: hist + `"]}`},
+		{SessionID: "sess0001", Headers: headers, Body: hist + `more | text"]}`},
+		{SessionID: "", Headers: headers, Body: `{"a":" | "}`},
+		{SessionID: "sess0001", Headers: "", Body: `{}`},
+	}
+	for _, e := range want {
+		lg.LogRequest("m", "POST", "/v1/messages", e.Headers, e.Body, e.SessionID, "", 0, 0)
+	}
+	path := lg.FilePath()
+	lg.DisableFileLogging()
+	if data, err := os.ReadFile(path); err != nil || !strings.Contains(string(data), "@delta prev=") {
+		t.Fatalf("want a delta in the file (err %v):\n%s", err, data)
+	}
+
+	back := NewLogger(10)
+	if n, err := back.LoadFromFile(path); err != nil || n != len(want) {
+		t.Fatalf("loaded %d entries, err %v", n, err)
+	}
+	for i, got := range back.GetEntries() {
+		if got.Path != "/v1/messages" || got.Method != "POST" || got.Model != "m" ||
+			got.SessionID != want[i].SessionID || got.Headers != want[i].Headers || got.Body != want[i].Body {
+			t.Errorf("entry %d = %+v\nwant %+v", i, got, want[i])
+		}
 	}
 }

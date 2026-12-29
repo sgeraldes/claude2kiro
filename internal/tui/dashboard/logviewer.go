@@ -725,6 +725,9 @@ func (m *LogViewerModel) updateDetailContent() {
 	if entry.Path != "" {
 		lines = append(lines, labelStyle.Render("Path: ")+valueStyle.Render(entry.Path))
 	}
+	if entry.Headers != "" {
+		lines = append(lines, labelStyle.Render("Headers: ")+valueStyle.Render(entry.Headers))
+	}
 	if entry.Model != "" {
 		lines = append(lines, labelStyle.Render("Model: ")+valueStyle.Render(entry.Model))
 	}
@@ -2619,6 +2622,9 @@ func (m *LogViewerModel) getExportParsedContent(entry logger.LogEntry, content s
 	}
 	if entry.Path != "" {
 		lines = append(lines, fmt.Sprintf("Path: %s", entry.Path))
+	}
+	if entry.Headers != "" {
+		lines = append(lines, fmt.Sprintf("Headers: %s", entry.Headers))
 	}
 	if entry.Model != "" {
 		lines = append(lines, fmt.Sprintf("Model: %s", entry.Model))

@@ -4304,7 +4304,7 @@ func buildServerMux(lg *logger.Logger) http.Handler {
 
 		// Log the request and get request ID/seqNum for correlation
 		// Status 0 = OK (request parsed successfully)
-		reqResult := lg.LogRequest(anthropicReq.Model, r.Method, r.URL.Path, string(body), sessionID, fullUUID, 0, parseDuration)
+		reqResult := lg.LogRequest(anthropicReq.Model, r.Method, r.URL.Path, loggedHeaders(r.Header), string(body), sessionID, fullUUID, 0, parseDuration)
 
 		// Basic validation
 		if anthropicReq.Model == "" {

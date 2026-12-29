@@ -63,10 +63,14 @@ func isLoopbackHost(host string) bool {
 // refusedValueLimit bounds, in bytes, what the refusal repeats of a request.
 const refusedValueLimit = 200
 
-// quoteRefused quotes a value the sender chose, cut to refusedValueLimit and
-// with whatever a terminal or a log would act on escaped.
 func quoteRefused(value string) string {
-	short := cutBytes(value, refusedValueLimit)
+	return quoteCut(value, refusedValueLimit)
+}
+
+// quoteCut quotes a value the sender chose, cut to limit bytes and with
+// whatever a terminal or a log would act on escaped.
+func quoteCut(value string, limit int) string {
+	short := cutBytes(value, limit)
 	if short != value {
 		return strconv.Quote(short) + "… (cut)"
 	}

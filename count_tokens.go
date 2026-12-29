@@ -91,7 +91,7 @@ func handleCountTokens(w http.ResponseWriter, r *http.Request, lg *logger.Logger
 	logResponse := func(int, string) {}
 	if lg != nil {
 		sessionID, fullUUID := extractSessionID(req.Metadata)
-		logged := lg.LogRequest(req.Model, r.Method, r.URL.Path, string(body), sessionID, fullUUID, 0, time.Since(start))
+		logged := lg.LogRequest(req.Model, r.Method, r.URL.Path, loggedHeaders(r.Header), string(body), sessionID, fullUUID, 0, time.Since(start))
 		logResponse = func(status int, answer string) {
 			lg.LogResponse(status, r.URL.Path, time.Since(start), answer, sessionID, fullUUID, logged.RequestID, logged.SeqNum)
 		}

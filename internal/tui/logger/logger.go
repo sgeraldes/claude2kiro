@@ -93,6 +93,7 @@ type LogEntry struct {
 	Model     string        // For requests: the model being used
 	Method    string        // HTTP method
 	Path      string        // URL path
+	Headers   string        // For requests: the logged headers, as name="value" fields
 	Status    int           // HTTP status code (for responses), or parse status for requests (0=OK, 400=parse error)
 	Duration  time.Duration // Request duration (for responses), or parse time (for requests)
 	Preview   string        // Truncated body preview for list
@@ -113,6 +114,7 @@ func (e LogEntry) EstimatedMemorySize() int {
 	size += len(e.Model)
 	size += len(e.Method)
 	size += len(e.Path)
+	size += len(e.Headers)
 	size += len(e.Preview)
 	size += len(e.Body)
 	size += len(e.SessionID)
@@ -236,6 +238,9 @@ func (e LogEntry) FormatPlain() string {
 	switch e.Type {
 	case LogTypeReq:
 		details = fmt.Sprintf("%s%s %s %s", idPrefix, e.Model, e.Method, e.Path)
+		if e.Headers != "" {
+			details += " " + e.Headers
+		}
 	case LogTypeRes:
 		details = fmt.Sprintf("%s%d %s (%v)", idPrefix, e.Status, e.Path, e.Duration.Round(time.Millisecond))
 	case LogTypeCmp:
@@ -1405,7 +1410,9 @@ type LogRequestResult struct {
 // Returns the generated request ID and sequential number for correlation with the response
 // status: 0 = OK (request parsed successfully), non-zero = error status code
 // parseDuration: time taken to receive/parse the request
-func (l *Logger) LogRequest(model, method, path, body, sessionID, fullUUID string, status int, parseDuration time.Duration) LogRequestResult {
+// headers: the name="value" fields to show after the path. They must not contain
+// " | ", which starts the body when the line is read back
+func (l *Logger) LogRequest(model, method, path, headers, body, sessionID, fullUUID string, status int, parseDuration time.Duration) LogRequestResult {
 	l.mu.Lock()
 	requestID := l.generateRequestID()
 	// Get or create sequential number for this session
@@ -1447,6 +1454,7 @@ func (l *Logger) LogRequest(model, method, path, body, sessionID, fullUUID strin
 		Model:     model,
 		Method:    method,
 		Path:      path,
+		Headers:   headers,
 		Status:    status,
 		Duration:  parseDuration,
 		Preview:   generateRequestPreview(body, cfg.Logging.PreviewLength),
@@ -1734,8 +1742,9 @@ func reconstructDelta(body string, prior map[string]string) (string, bool) {
 var (
 	// Main log line pattern: [timestamp] [TYPE] details
 	logLinePattern = regexp.MustCompile(`^\[([^\]]+)\] \[([A-Z]{3})\] (.*)$`)
-	// Session:RequestID pattern: [session:reqid]
-	sessionReqPattern = regexp.MustCompile(`^\[([^:]+):([^\]]+)\] (.*)$`)
+	// Session:RequestID pattern: [session:reqid]. The session stops at a "]", or
+	// a line with only a request ID would take one from the rest of the line
+	sessionReqPattern = regexp.MustCompile(`^\[([^:\]]+):([^\]]+)\] (.*)$`)
 	// RequestID only pattern: [reqid]
 	reqOnlyPattern = regexp.MustCompile(`^\[([^\]]+)\] (.*)$`)
 	// Response details: status path (duration)
@@ -1870,7 +1879,7 @@ func parseRequestDetails(entry *LogEntry, details string) {
 	// Derive SeqNum from RequestID for display (for entries loaded from file)
 	entry.SeqNum = deriveSeqNumFromRequestID(entry.RequestID)
 
-	// Parse: model method path
+	// Parse: model method path [headers]
 	parts := strings.SplitN(remaining, " ", 3)
 	if len(parts) >= 1 {
 		entry.Model = parts[0]
@@ -1879,7 +1888,7 @@ func parseRequestDetails(entry *LogEntry, details string) {
 		entry.Method = parts[1]
 	}
 	if len(parts) >= 3 {
-		entry.Path = parts[2]
+		entry.Path, entry.Headers, _ = strings.Cut(parts[2], " ")
 	}
 }
 
