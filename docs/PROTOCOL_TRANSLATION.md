@@ -413,6 +413,10 @@ A retryable error (`overloaded_error`) is always an SSE event on a `200`, first 
 
 Without streaming, Kiro's rejections that a resend cannot fix (context exceeded, unknown model, invalid body, access denied, reasoning signature, no credits left) get the same `400`, type and message: both paths take them from `classifyKiroError` (`kiro_errors.go`), so Kiro's own `402` or `403` does not reach the client in those cases. Kiro's other errors, a rejected bearer token included, keep Kiro's status with the type `api_error`.
 
+The request that recovers an interrupted response is treated the same way. A rejection that a resend cannot fix gets the type and message a first request gets: a `400` without streaming, and an `error` event once the stream has started. If Kiro rejects a reasoning signature in it, it is resent once without reasoning. If the identity runs out of credits and another one is available, the proxy moves to that identity and the error stays retryable, so the client's resend is served. Any other failure of that request is an `overloaded_error` event, or a `502` `api_error` without streaming.
+
+Once a `/v1/messages` request reaches Kiro's path, every answer carries `Access-Control-Allow-Origin: *`, successes and errors, with and without streaming.
+
 The log and the dashboard record the status that was sent. A client that leaves before the first byte is recorded as `499`, as without streaming.
 
 ### Beta headers and auto mode

@@ -74,6 +74,14 @@ error terminal que llega antes del primer byte puede salir con su estado real.
 - Los errores transitorios y el token rechazado siguen como estaban en cada camino: evento SSE en
   streaming, estado de Kiro con `api_error` sin streaming. La interrupción sin recuperación ya salía
   con 400 en los dos.
+- El pedido que recupera una respuesta interrumpida usa el mismo clasificador. `sendRecoveryRequest`
+  devuelve el estado y el cuerpo de Kiro, y un rechazo definitivo da el mismo tipo y mensaje que en un
+  primer pedido: 400 sin streaming y evento SSE si el stream ya empezó. Si Kiro rechaza una firma de
+  razonamiento, el pedido se reenvía una vez sin razonamiento. Si la identidad se queda sin créditos y
+  hay otra disponible, el proxy pasa a esa identidad y el error sigue siendo reintentable. Las demás
+  fallas quedan como estaban: `overloaded_error` en streaming y 502 `api_error` sin streaming.
+- `handleNonStreamRequestCtx` pone `Access-Control-Allow-Origin: *` al empezar, así que la llevan todas
+  sus respuestas, igual que en streaming.
 
 Fuera de alcance, con su motivo: `sendErrorEvent` (`overloaded_error`) sigue como evento SSE. Pasarlo
 a 529 cambia la política de reintentos del SDK y del propio Claude Code, y eso se mide aparte con
@@ -99,8 +107,8 @@ Contra el backend simulado que ya usan los tests, sin llamar a Kiro.
   pedido de recuperación, con el stream ya empezado, sigue saliendo como evento SSE. Un test con el
   ping corriendo comprueba que no hay escritura después del error. Los demás errores que no se
   reintentan (modelo inexistente, cuerpo inválido, 403 de acceso) salen con 400 cuando son lo primero.
-  Cada rechazo de Kiro que no se reintenta pasa por los dos caminos y se comparan estado, tipo y
-  mensaje (`kiro_errors_test.go`). Con una conexión rota, el estado registrado es 499
+  Cada rechazo de Kiro que no se reintenta pasa por los dos caminos, en el primer pedido y en el de
+  recuperación, y se comparan estado, tipo y mensaje (`kiro_errors_test.go`). Con una conexión rota, el estado registrado es 499
   (`stream_broken_connection_test.go`).
 - C: el test descrito en la sección C.
 - `go test ./... -count=1`, `go vet ./...` y `gofmt -l .` limpios.

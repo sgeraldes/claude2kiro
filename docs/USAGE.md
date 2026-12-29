@@ -357,7 +357,9 @@ request, access denied, rejected reasoning signature, no credits left, an
 interrupted response that could not be recovered) is an HTTP `400` and shows as
 `400` in the dashboard, with and without streaming. If a stream had already
 started, a keepalive ping included, the error arrives inside it and the
-dashboard shows `200`.
+dashboard shows `200`. The same errors apply when Kiro rejects the request that
+recovers an interrupted response. A browser client can read these errors and the
+answers, with and without streaming (`Access-Control-Allow-Origin: *`).
 
 The live web dashboard (`claude2kiro credits --web`) charts credit history,
 burn rate, and projected runout from samples recorded every 15 minutes while
