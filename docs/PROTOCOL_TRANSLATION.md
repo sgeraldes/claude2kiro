@@ -413,9 +413,13 @@ A retryable error (`overloaded_error`) is always an SSE event on a `200`, first 
 
 Without streaming, Kiro's rejections that a resend cannot fix (context exceeded, unknown model, invalid body, access denied, reasoning signature, no credits left) get the same `400`, type and message: both paths take them from `classifyKiroError` (`kiro_errors.go`), so Kiro's own `402` or `403` does not reach the client in those cases. Kiro's other errors, a rejected bearer token included, keep Kiro's status with the type `api_error`.
 
-The request that recovers an interrupted response is treated the same way. A rejection that a resend cannot fix gets the type and message a first request gets: a `400` without streaming, and an `error` event once the stream has started. If Kiro rejects a reasoning signature in it, it is resent once without reasoning. If the identity runs out of credits and another one is available, the proxy moves to that identity and the error stays retryable, so the client's resend is served. Any other failure of that request is an `overloaded_error` event, or a `502` `api_error` without streaming.
+A `403` counts as access denied only when its JSON body names `AccessDeniedException` in `__type` or `reason` and does not describe a rejected token. Any other `403`, such as an empty one or the HTML page of a firewall, stays retryable. Any `402` counts as no credits left, whatever its body says.
 
-Once a `/v1/messages` request reaches Kiro's path, every answer carries `Access-Control-Allow-Origin: *`, successes and errors, with and without streaming.
+The client message quotes at most 500 bytes of Kiro's answer and says when it was cut. An answer that is not JSON is not quoted. The log has the whole answer in both cases.
+
+The request that recovers an interrupted response is treated the same way. A rejection that a resend cannot fix gets the type and message a first request gets: a `400` without streaming, and an `error` event once the stream has started. If Kiro rejects a reasoning signature in it, it is resent without reasoning; that resend happens once per client request, counting the first request and every recovery, and no reasoning is sent again after it. If Kiro rejects the bearer token, the request is resent with the token of the current identity or with a refreshed one, and each set of credentials is refreshed once per client request. If the identity runs out of credits and another one is available, the proxy moves to that identity and the error stays retryable, so the client's resend is served. Any other failure of that request is an `overloaded_error` event, or a `502` `api_error` without streaming.
+
+Every `/v1/messages` answer carries `Access-Control-Allow-Origin: *`, successes and errors, with and without streaming, including the ones given before Kiro is asked (`405`, `413`, a missing token, invalid JSON, a missing `model` or `messages`). `OPTIONS /v1/messages` answers the browser's preflight with a `204`.
 
 The log and the dashboard record the status that was sent. A client that leaves before the first byte is recorded as `499`, as without streaming.
 

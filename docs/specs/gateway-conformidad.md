@@ -73,7 +73,7 @@ Sale del código en `main` (`31af919`) y de los pedidos reales de Claude Code 2.
 ### D. Contexto excedido
 
 - En los dos caminos (streaming y sin streaming), el mensaje del error de contexto excedido empieza
-  con `prompt is too long`, seguido del texto que ya explica qué hacer. El tipo sigue siendo
+  con `prompt is too long`. La explicación de qué hacer va al log. El tipo sigue siendo
   `invalid_request_error`. Actualizar los tests que comparan el texto.
 - El texto exacto, con los dos números, y el estado 400 en streaming los define `gateway-errores.md`.
 

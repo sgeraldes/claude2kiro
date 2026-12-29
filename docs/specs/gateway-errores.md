@@ -74,14 +74,28 @@ error terminal que llega antes del primer byte puede salir con su estado real.
 - Los errores transitorios y el token rechazado siguen como estaban en cada camino: evento SSE en
   streaming, estado de Kiro con `api_error` sin streaming. La interrupción sin recuperación ya salía
   con 400 en los dos.
-- El pedido que recupera una respuesta interrumpida usa el mismo clasificador. `sendRecoveryRequest`
-  devuelve el estado y el cuerpo de Kiro, y un rechazo definitivo da el mismo tipo y mensaje que en un
-  primer pedido: 400 sin streaming y evento SSE si el stream ya empezó. Si Kiro rechaza una firma de
-  razonamiento, el pedido se reenvía una vez sin razonamiento. Si la identidad se queda sin créditos y
-  hay otra disponible, el proxy pasa a esa identidad y el error sigue siendo reintentable. Las demás
-  fallas quedan como estaban: `overloaded_error` en streaming y 502 `api_error` sin streaming.
-- `handleNonStreamRequestCtx` pone `Access-Control-Allow-Origin: *` al empezar, así que la llevan todas
-  sus respuestas, igual que en streaming.
+- Un 403 es un acceso denegado solo si su cuerpo es JSON, nombra `AccessDeniedException` en `__type` o
+  en `reason` y no describe un token rechazado. Un 403 vacío, con HTML o con otro contenido sigue
+  siendo reintentable. `isInvalidBearerToken` reconoce también `security token` e `Invalid token`.
+- Un 400 con `THINKING_SIGNATURE_INVALID` se clasifica como firma rechazada aunque además sea un
+  `InvalidRequestException`. Cualquier 402 cuenta como créditos agotados, con o sin cuerpo.
+- El mensaje al cliente cita hasta 500 bytes de la respuesta de Kiro, cortados entre caracteres y con
+  un aviso del corte. Una respuesta que no es JSON no se cita, porque puede ser la página de un
+  firewall con nombres internos. El log guarda la respuesta entera en los dos casos.
+- El pedido que recupera una respuesta interrumpida usa el mismo clasificador. `recoverySender`
+  (`recovery_sender.go`) devuelve el estado y el cuerpo de Kiro, y un rechazo definitivo da el mismo
+  tipo y mensaje que en un primer pedido: 400 sin streaming y evento SSE si el stream ya empezó. Si la
+  identidad se queda sin créditos y hay otra disponible, el proxy pasa a esa identidad y el error sigue
+  siendo reintentable. Las demás fallas quedan como estaban: `overloaded_error` en streaming y 502
+  `api_error` sin streaming.
+- `recoverySender` trabaja sobre las variables del handler, así que lo que gastó el primer pedido no se
+  gasta de nuevo. El reenvío sin razonamiento ocurre una vez por pedido del cliente, contando el
+  primero y todas sus recuperaciones, y después de un rechazo no vuelve a salir razonamiento. Si Kiro
+  rechaza el token, el pedido se reenvía con el de la identidad vigente o con uno renovado, y cada
+  credencial se renueva una vez por pedido del cliente. Si no queda con qué reenviar, el error sigue
+  siendo reintentable y el reenvío del cliente recibe la respuesta de un primer pedido.
+- La ruta `/v1/messages` pone `Access-Control-Allow-Origin: *` antes de cualquier respuesta, también en
+  405, 413, falta de token y pedidos inválidos. `OPTIONS` responde el preflight con 204.
 
 Fuera de alcance, con su motivo: `sendErrorEvent` (`overloaded_error`) sigue como evento SSE. Pasarlo
 a 529 cambia la política de reintentos del SDK y del propio Claude Code, y eso se mide aparte con
@@ -109,7 +123,9 @@ Contra el backend simulado que ya usan los tests, sin llamar a Kiro.
   reintentan (modelo inexistente, cuerpo inválido, 403 de acceso) salen con 400 cuando son lo primero.
   Cada rechazo de Kiro que no se reintenta pasa por los dos caminos, en el primer pedido y en el de
   recuperación, y se comparan estado, tipo y mensaje (`kiro_errors_test.go`). Con una conexión rota, el estado registrado es 499
-  (`stream_broken_connection_test.go`).
+  (`stream_broken_connection_test.go`). El reenvío sin razonamiento, los créditos y el token en el
+  pedido de recuperación están en `recovery_request_test.go`; la cabecera CORS, en
+  `messages_cors_test.go`.
 - C: el test descrito en la sección C.
 - `go test ./... -count=1`, `go vet ./...` y `gofmt -l .` limpios.
 
