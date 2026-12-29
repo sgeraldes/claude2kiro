@@ -12,6 +12,7 @@ jobs:
   test:
     name: Build, vet & test
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -44,3 +45,15 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.16.0
+
+  windows-scripts:
+    name: Windows script tests
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Test the Claude Desktop measurement script
+        shell: pwsh
+        run: ./scripts/medir-desktop-gateway.Tests.ps1
