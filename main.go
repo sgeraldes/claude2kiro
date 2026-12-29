@@ -46,6 +46,7 @@ import (
 	"github.com/sgeraldes/claude2kiro/internal/debug"
 	"github.com/sgeraldes/claude2kiro/internal/diagnostics"
 	"github.com/sgeraldes/claude2kiro/internal/kiroide"
+	"github.com/sgeraldes/claude2kiro/internal/logtext"
 	"github.com/sgeraldes/claude2kiro/internal/models"
 
 	"github.com/sgeraldes/claude2kiro/internal/profile"
@@ -1992,7 +1993,7 @@ func requestMetricsSummary(cwReq CodeWhispererRequest, reqBytes int, cfg *config
 	return fmt.Sprintf(
 		"Request convId=%s model=%s reqBytes=%d approxInputTokens=%d historyLen=%d tools=%d toolResults=%d contentChars=%d toolResultChars=%d historyMode=%s toolMode=%s aggressiveCachePoints=%v reasoningAttached=%d reasoningBytes=%d recoveredTurns=%d deferredTools=%d",
 		convID,
-		current.ModelId,
+		logtext.Field(current.ModelId, loggedHeaderLimit),
 		reqBytes,
 		reqBytes/4,
 		len(cwReq.ConversationState.History),
@@ -4237,7 +4238,7 @@ func buildServerMux(lg *logger.Logger) http.Handler {
 
 		// Only handle POST requests
 		if r.Method != http.MethodPost {
-			lg.LogError("Unsupported request method: " + r.Method)
+			lg.LogError("Unsupported request method: " + quoteRefused(r.Method))
 			http.Error(w, "Only POST requests are supported", http.StatusMethodNotAllowed)
 			return
 		}
@@ -4304,7 +4305,7 @@ func buildServerMux(lg *logger.Logger) http.Handler {
 
 		// Log the request and get request ID/seqNum for correlation
 		// Status 0 = OK (request parsed successfully)
-		reqResult := lg.LogRequest(anthropicReq.Model, r.Method, r.URL.Path, string(body), sessionID, fullUUID, 0, parseDuration)
+		reqResult := lg.LogRequest(anthropicReq.Model, r.Method, r.URL.Path, loggedHeaders(r), string(body), sessionID, fullUUID, 0, parseDuration)
 
 		// Basic validation
 		if anthropicReq.Model == "" {
@@ -4569,6 +4570,7 @@ func buildServerMux(lg *logger.Logger) http.Handler {
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(profileHeader, profile.Label())
 		w.Header().Set(identityHeader, profile.ActiveLabel())
+		w.Header().Set(capabilitiesHeader, strings.Join(capabilities, ", "))
 		w.WriteHeader(http.StatusOK)
 		io.Copy(w, strings.NewReader("OK"))
 	})
@@ -4633,7 +4635,7 @@ func buildServerMux(lg *logger.Logger) http.Handler {
 
 	// Add 404 handler
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		lg.LogInfo("Unknown endpoint accessed: " + r.URL.Path)
+		lg.LogInfo("Unknown endpoint accessed: " + quoteRefused(r.URL.Path))
 		http.Error(w, "404 Not Found", http.StatusNotFound)
 	})
 
@@ -8046,7 +8048,7 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 	}
 	for recoveries := 0; ; {
 		if usageMsg := formatMeteringUsage(parser.ParseMeteringEvents(cwRespBody)); usageMsg != "" && lg != nil {
-			lg.LogInfo(fmt.Sprintf("%s [%s:%s]", usageMsg, sessionID, requestID))
+			lg.LogInfo(fmt.Sprintf("%s [%s:%s]", usageMsg, logtext.Field(sessionID, loggedHeaderLimit), requestID))
 		}
 		translator := parser.NewStreamTranslator()
 		frames := bytes.NewReader(cwRespBody)
@@ -8162,7 +8164,7 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 	contexts, toolCount, outputChars, blocksErr := nonStreamContentBlocks(events)
 	if blocksErr != nil {
 		if lg != nil {
-			lg.LogError(fmt.Sprintf("Non-stream answer dropped: %v [%s:%s]", blocksErr, sessionID, requestID))
+			lg.LogError(fmt.Sprintf("Non-stream answer dropped: %v [%s:%s]", blocksErr, logtext.Field(sessionID, loggedHeaderLimit), requestID))
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadGateway)
@@ -8180,7 +8182,7 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 			len(events), len(contexts) > toolCount, toolCount > 0,
 			backendStopReasonLabel(summary.BackendStopReason), summary.ReasoningChars,
 			contextPctField(summary.ContextUsagePercentage, summary.HasContextUsage),
-			servedModelField(summary.ServedModel), sessionID, requestID))
+			servedModelField(summary.ServedModel), logtext.Field(sessionID, loggedHeaderLimit), requestID))
 	}
 
 	if len(contexts) == 0 && summary.StopReason == "max_tokens" {
@@ -8209,7 +8211,7 @@ func handleNonStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthr
 	// Send response
 	w.Header().Set("Content-Type", "application/json")
 	if err := writeNonStreamJSON(w, anthropicResp); err != nil && lg != nil {
-		lg.LogError(fmt.Sprintf("Non-stream response write failed [%s:%s]: %v", sessionID, requestID, err))
+		lg.LogError(fmt.Sprintf("Non-stream response write failed [%s:%s]: %v", logtext.Field(sessionID, loggedHeaderLimit), requestID, err))
 	}
 	return http.StatusOK
 }

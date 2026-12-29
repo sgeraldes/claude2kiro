@@ -163,7 +163,8 @@ switch is sticky for the life of the proxy: an empty pool stays empty until its 
 reset, so restart the proxy (or the run) to go back to the primary. Only the token, login
 config and credit history move: the port marker and the config stay with the profile the
 proxy was started as, so `run` keeps attaching to the right proxy. `/health` reports the
-identity in use in `X-Claude2Kiro-Identity`. A reserve whose stale token cannot be
+identity in use in `X-Claude2Kiro-Identity`, and what the running build can do in
+`X-Claude2Kiro-Capabilities` (see [Request headers in the log](docs/USAGE.md#request-headers-in-the-log)). A reserve whose stale token cannot be
 refreshed is skipped for the next one: for good when the identity provider rejected it
 (revoked login, `invalid_grant`), only for this failover when the refresh failed for a
 passing reason (network, 5xx, a file another process is replacing, a refresh that answered

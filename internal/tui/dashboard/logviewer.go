@@ -17,8 +17,14 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/sgeraldes/claude2kiro/internal/config"
+	"github.com/sgeraldes/claude2kiro/internal/logtext"
 	"github.com/sgeraldes/claude2kiro/internal/tui/logger"
 )
+
+// shownNameLimit bounds, in bytes, a model or a session on the screen. The
+// client chooses them and the text of the bodies: what is shown of them goes
+// through logtext, or it could act on the terminal.
+const shownNameLimit = 100
 
 // Panel focus states
 type PanelFocus int
@@ -710,7 +716,7 @@ func (m *LogViewerModel) updateDetailContent() {
 		idStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#FFAA00"))
 		var idParts []string
 		if entry.SessionID != "" {
-			idParts = append(idParts, "session:"+entry.SessionID)
+			idParts = append(idParts, "session:"+logtext.Quote(entry.SessionID, shownNameLimit))
 		}
 		if entry.RequestID != "" {
 			idParts = append(idParts, "req:"+entry.RequestID)
@@ -723,10 +729,13 @@ func (m *LogViewerModel) updateDetailContent() {
 		lines = append(lines, labelStyle.Render("Method: ")+valueStyle.Render(entry.Method))
 	}
 	if entry.Path != "" {
-		lines = append(lines, labelStyle.Render("Path: ")+valueStyle.Render(entry.Path))
+		lines = append(lines, labelStyle.Render("Path: ")+valueStyle.Render(logtext.Text(entry.Path)))
+	}
+	if entry.Headers != "" {
+		lines = append(lines, labelStyle.Render("Headers: ")+valueStyle.Render(logtext.Text(entry.Headers)))
 	}
 	if entry.Model != "" {
-		lines = append(lines, labelStyle.Render("Model: ")+valueStyle.Render(entry.Model))
+		lines = append(lines, labelStyle.Render("Model: ")+valueStyle.Render(logtext.Quote(entry.Model, shownNameLimit)))
 	}
 	if entry.Status != 0 {
 		statusColor := successColor
@@ -789,6 +798,7 @@ func (m *LogViewerModel) updateDetailContent() {
 		content = content[:maxDisplaySize]
 		contentTruncated = true
 	}
+	content = logtext.Text(content)
 
 	if content != "" {
 		lines = append(lines, "")
@@ -884,6 +894,7 @@ func formatRequestContent(content string, maxWidth int, expand bool) []string {
 		lines = append(lines, valueStyle.Render(wrapTextSimple(content, maxWidth)))
 		return lines
 	}
+	logtext.Decoded(req)
 
 	// ═══════════════════════════════════════════════════════════════════════
 	// HEADER SECTION - Model info in compact format
@@ -896,12 +907,7 @@ func formatRequestContent(content string, maxWidth int, expand bool) []string {
 	// Build header info line
 	var headerParts []string
 	if model, ok := req["model"].(string); ok {
-		// Shorten model name if too long
-		shortModel := model
-		if len(shortModel) > 30 {
-			shortModel = shortModel[:27] + "..."
-		}
-		headerParts = append(headerParts, valueStyle.Render(shortModel))
+		headerParts = append(headerParts, valueStyle.Render(logtext.Quote(model, 30)))
 	}
 	if maxTokens, ok := req["max_tokens"].(float64); ok {
 		headerParts = append(headerParts, labelStyle.Render(fmt.Sprintf("max:%d", int(maxTokens))))
@@ -1418,6 +1424,7 @@ func formatResponseContent(content string, maxWidth int, expand bool) []string {
 		lines = append(lines, valueStyle.Render(wrapTextSimple(text, maxWidth)))
 		return lines
 	}
+	logtext.Decoded(resp)
 
 	// Full-width response header
 	respHeaderText := "─── Response "
@@ -1437,7 +1444,7 @@ func formatResponseContent(content string, maxWidth int, expand bool) []string {
 
 	// Model
 	if model, ok := resp["model"].(string); ok {
-		lines = append(lines, labelStyle.Render("Model: ")+valueStyle.Render(model))
+		lines = append(lines, labelStyle.Render("Model: ")+valueStyle.Render(logtext.Quote(model, shownNameLimit)))
 	}
 
 	// Stop reason
@@ -1763,6 +1770,7 @@ func formatJSONValue(v any, indent int, maxWidth int) string {
 func formatLongString(s string, indent int, maxWidth int, style lipgloss.Style) string {
 	// Calculate available width for string content
 	availWidth := max(maxWidth-indent*2-4, 20)
+	s = logtext.Text(s)
 
 	// If it contains newlines, handle them specially
 	if strings.Contains(s, "\n") || strings.Contains(s, "\\n") {
@@ -1961,7 +1969,7 @@ func (m LogViewerModel) renderListPanel(height int) string {
 				displayName := m.getSessionDisplayName(session)
 				// Truncate long names
 				if len(displayName) > 12 {
-					tabLabel = displayName[:10] + ".."
+					tabLabel = logtext.Cut(displayName, 10) + ".."
 				} else {
 					tabLabel = displayName
 				}
@@ -2256,7 +2264,7 @@ func (m LogViewerModel) renderEntryLine(entry logger.LogEntry, contentWidth int,
 	maxPreview := max(
 		// -1 for space before preview
 		contentWidth-usedWidth-1, 5)
-	preview := entry.Preview
+	preview := logtext.Text(entry.Preview)
 	// Truncate by visual width (runes), not byte length
 	previewRunes := []rune(preview)
 	if len(previewRunes) > maxPreview {
@@ -2609,7 +2617,7 @@ func (m *LogViewerModel) getExportParsedContent(entry logger.LogEntry, content s
 	// Header
 	lines = append(lines, fmt.Sprintf("=== %s [%s] ===", entry.Timestamp.Format("2006-01-02 15:04:05"), entry.Type.String()))
 	if entry.SessionID != "" {
-		lines = append(lines, fmt.Sprintf("Session: %s", entry.SessionID))
+		lines = append(lines, fmt.Sprintf("Session: %s", logtext.Quote(entry.SessionID, shownNameLimit)))
 	}
 	if entry.RequestID != "" {
 		lines = append(lines, fmt.Sprintf("Request: %s", entry.RequestID))
@@ -2618,10 +2626,13 @@ func (m *LogViewerModel) getExportParsedContent(entry logger.LogEntry, content s
 		lines = append(lines, fmt.Sprintf("Method: %s", entry.Method))
 	}
 	if entry.Path != "" {
-		lines = append(lines, fmt.Sprintf("Path: %s", entry.Path))
+		lines = append(lines, fmt.Sprintf("Path: %s", logtext.Text(entry.Path)))
+	}
+	if entry.Headers != "" {
+		lines = append(lines, fmt.Sprintf("Headers: %s", logtext.Text(entry.Headers)))
 	}
 	if entry.Model != "" {
-		lines = append(lines, fmt.Sprintf("Model: %s", entry.Model))
+		lines = append(lines, fmt.Sprintf("Model: %s", logtext.Quote(entry.Model, shownNameLimit)))
 	}
 	if entry.Status != 0 {
 		lines = append(lines, fmt.Sprintf("Status: %d", entry.Status))
@@ -2869,12 +2880,13 @@ func (m *LogViewerModel) isResponseToTitleRequest(respEntry logger.LogEntry) boo
 }
 
 // getSessionDisplayName returns the display name for a session
-// Uses the folder name if available, otherwise returns the session ID
+// Uses the folder name if available, otherwise returns the session ID. Both come
+// from the client and are safe to show
 func (m *LogViewerModel) getSessionDisplayName(sessionID string) string {
 	if name, exists := m.sessionNameMap[sessionID]; exists {
-		return name
+		return logtext.Text(name)
 	}
-	return sessionID
+	return logtext.Quote(sessionID, shownNameLimit)
 }
 
 // findNextInPair finds the next entry in the req/res cycle

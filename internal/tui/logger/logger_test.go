@@ -2,12 +2,14 @@ package logger
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 )
 
 func TestReplaceBase64WithPlaceholders(t *testing.T) {
@@ -343,7 +345,7 @@ func TestDeltaSessionMapBounded(t *testing.T) {
 	hist := strings.Repeat("x", 600)
 	for i := 0; i < maxDeltaSessions+50; i++ {
 		sid := fmt.Sprintf("sess%05d", i)
-		lg.LogRequest("m", "POST", "/v1/messages", `{"h":"`+hist+`"}`, sid, "", 0, 0)
+		lg.LogRequest("m", "POST", "/v1/messages", "", `{"h":"`+hist+`"}`, sid, "", 0, 0)
 	}
 	lg.mu.RLock()
 	n := len(lg.lastReqBody)
@@ -365,5 +367,107 @@ func TestWarnLineRoundTrips(t *testing.T) {
 	}
 	if entry.Body != "Idle cut convId=43fc2462 resent" {
 		t.Fatalf("body = %q", entry.Body)
+	}
+}
+
+// The headers of a request line read back apart from the path and the body,
+// with a session or without one, and the next request's delta still finds its
+// history.
+func TestRequestHeadersRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	lg := NewLogger(10)
+	if err := lg.EnableFileLogging(dir); err != nil {
+		t.Fatal(err)
+	}
+	const headers = `beta="a-1,b-2" origin="app://localhost" host="[::1]:8080" ua="Claude: [x] (y)"`
+	hist := `{"messages":["` + strings.Repeat("history ", 200)
+	want := []LogEntry{
+		{SessionID: "sess0001", Headers: headers, Body: hist + `"]}`},
+		{SessionID: "sess0001", Headers: headers, Body: hist + `more | text"]}`},
+		{SessionID: "", Headers: headers, Body: `{"a":" | "}`},
+		{SessionID: "sess0001", Headers: "", Body: `{}`},
+	}
+	for _, e := range want {
+		lg.LogRequest("m", "POST", "/v1/messages", e.Headers, e.Body, e.SessionID, "", 0, 0)
+	}
+	path := lg.FilePath()
+	lg.DisableFileLogging()
+	if data, err := os.ReadFile(path); err != nil || !strings.Contains(string(data), "@delta prev=") {
+		t.Fatalf("want a delta in the file (err %v):\n%s", err, data)
+	}
+
+	back := NewLogger(10)
+	if n, err := back.LoadFromFile(path); err != nil || n != len(want) {
+		t.Fatalf("loaded %d entries, err %v", n, err)
+	}
+	for i, got := range back.GetEntries() {
+		if got.Path != "/v1/messages" || got.Method != "POST" || got.Model != "m" ||
+			got.SessionID != want[i].SessionID || got.Headers != want[i].Headers || got.Body != want[i].Body {
+			t.Errorf("entry %d = %+v\nwant %+v", i, got, want[i])
+		}
+	}
+}
+
+// Logs written before the session and the model were quoted still load.
+func TestOldAndNewLinesParseTheSame(t *testing.T) {
+	const ts = "[2026-12-29 10:00:00.000] "
+	for _, lines := range [][2]string{
+		{`[REQ] [aaaa0001:00000a] auto POST /v1/messages | {}`, `[REQ] ["aaaa0001":00000a] "auto" POST /v1/messages | {}`},
+		{`[REQ] [00000a] auto POST /v1/messages ua="x: [y] z" | {}`, `[REQ] [00000a] "auto" POST /v1/messages ua="x: [y] z" | {}`},
+		{`[REQ] [00000a]  POST /v1/messages | {}`, `[REQ] [00000a] "" POST /v1/messages | {}`},
+		{`[RES] [aaaa0001:00000a] 200 /v1/messages (1.5s) | ok`, `[RES] ["aaaa0001":00000a] 200 /v1/messages (1.5s) | ok`},
+		{`[CMP] [aaaa0001:00000a] same`, `[CMP] ["aaaa0001":00000a] same`},
+	} {
+		before, ok1 := parsePlainLogLine(ts + lines[0])
+		after, ok2 := parsePlainLogLine(ts + lines[1])
+		if !ok1 || !ok2 || before != after || before.RequestID != "00000a" || before.SeqNum != 10 {
+			t.Errorf("%s\n%+v\n%s\n%+v", lines[0], before, lines[1], after)
+		}
+	}
+}
+
+// What a client writes in a request reaches the screen and the file escaped.
+func TestEntriesCannotActOnTheTerminal(t *testing.T) {
+	for _, hostile := range []string{"\x1b[2J", "\x1b]0;pwned\a", "\u009b2J", "\b\x7f"} {
+		body, err := json.Marshal(map[string]any{
+			"model": hostile, "messages": []any{map[string]any{"role": "user", "content": hostile + "hi"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := NewLogger(50)
+		if err := l.EnableFileLogging(t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+		r := l.LogRequest(hostile, "POST", "/v1/messages", "", string(body), hostile, "", 0, 0)
+		l.LogResponse(200, "/v1/messages", 0, hostile+"\n[2026-12-29 10:00:00.000] [REQ] [000099] x POST /v1/messages", hostile, "", r.RequestID, r.SeqNum)
+		l.LogError(hostile)
+		l.LogWarn(hostile)
+		l.LogInfo(hostile)
+		l.LogComparison(hostile, r.RequestID, hostile)
+		file := l.FilePath()
+		l.DisableFileLogging()
+
+		written, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// json.Marshal leaves these two as they are, and the body is not touched
+		clean := strings.ReplaceAll(string(written), string(body), "")
+		shown := []string{clean}
+		for _, e := range l.GetEntries() {
+			// Tests have no color, so the styles add no escape codes
+			shown = append(shown, e.Format(200), e.Preview)
+		}
+		for _, s := range shown {
+			if i := strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) && r != '\n' }); i >= 0 {
+				t.Errorf("%q reached %q", hostile, s)
+			}
+		}
+
+		back := NewLogger(50)
+		if n, err := back.LoadFromFile(file); err != nil || n != 6 {
+			t.Errorf("%q: %d entries read back, err %v; want 6", hostile, n, err)
+		}
 	}
 }
