@@ -144,10 +144,16 @@ type RefreshResponse struct {
 
 // AnthropicTool represents the Anthropic API tool structure
 type AnthropicTool struct {
-	Name         string         `json:"name"`
-	Description  string         `json:"description"`
-	InputSchema  map[string]any `json:"input_schema"`
-	CacheControl map[string]any `json:"cache_control,omitempty"`
+	// Type is empty or "custom" for a tool the client defines. The tools
+	// Anthropic defines have a versioned one (server_tools.go).
+	Type        string `json:"type,omitempty"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	// AllowedDomains and BlockedDomains limit the web_search server tool.
+	AllowedDomains []string       `json:"allowed_domains,omitempty"`
+	BlockedDomains []string       `json:"blocked_domains,omitempty"`
+	InputSchema    map[string]any `json:"input_schema"`
+	CacheControl   map[string]any `json:"cache_control,omitempty"`
 	// DeferLoading marks a tool the client has not loaded yet (tool_search.go).
 	DeferLoading bool `json:"defer_loading,omitempty"`
 }
@@ -212,7 +218,7 @@ type AnthropicRequest struct {
 	Model        string                    `json:"model"`
 	MaxTokens    int                       `json:"max_tokens"`
 	Messages     []AnthropicRequestMessage `json:"messages"`
-	System       []AnthropicSystemMessage  `json:"system,omitempty"`
+	System       AnthropicSystem           `json:"system,omitempty"`
 	Tools        []AnthropicTool           `json:"tools,omitempty"`
 	Stream       bool                      `json:"stream"`
 	Temperature  *float64                  `json:"temperature,omitempty"`
@@ -255,7 +261,29 @@ type AnthropicRequestMessage struct {
 
 type AnthropicSystemMessage struct {
 	Type string `json:"type"`
-	Text string `json:"text"` // Can be string or []ContentBlock
+	Text string `json:"text"`
+}
+
+// AnthropicSystem is a request's system prompt. The API takes it as a list of
+// text blocks or as a string, which is the same as a list with one block.
+type AnthropicSystem []AnthropicSystemMessage
+
+func (s *AnthropicSystem) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		*s = nil
+		// An empty string, or null, is no system prompt.
+		if text != "" {
+			*s = AnthropicSystem{{Type: "text", Text: text}}
+		}
+		return nil
+	}
+	var blocks []AnthropicSystemMessage
+	if err := json.Unmarshal(data, &blocks); err != nil {
+		return fmt.Errorf("system must be a string or a list of text blocks: %w", err)
+	}
+	*s = blocks
+	return nil
 }
 
 // AnthropicThinking captures Claude Code's optional thinking block. Kiro CLI
@@ -4293,7 +4321,7 @@ func buildServerMux(lg *logger.Logger) http.Handler {
 		var anthropicReq AnthropicRequest
 		if err := jsonStr.Unmarshal(body, &anthropicReq); err != nil {
 			lg.LogError(fmt.Sprintf("Failed to parse request body: %v", err))
-			http.Error(w, fmt.Sprintf("Failed to parse request body: %v", err), http.StatusBadRequest)
+			writeNonStreamError(w, lg, http.StatusBadRequest, "invalid_request_error", fmt.Sprintf("Failed to parse request body: %v", err))
 			return
 		}
 
@@ -4309,11 +4337,11 @@ func buildServerMux(lg *logger.Logger) http.Handler {
 
 		// Basic validation
 		if anthropicReq.Model == "" {
-			http.Error(w, `{"message":"Missing required field: model"}`, http.StatusBadRequest)
+			writeNonStreamError(w, lg, http.StatusBadRequest, "invalid_request_error", "Missing required field: model")
 			return
 		}
 		if len(anthropicReq.Messages) == 0 {
-			http.Error(w, `{"message":"Missing required field: messages"}`, http.StatusBadRequest)
+			writeNonStreamError(w, lg, http.StatusBadRequest, "invalid_request_error", "Missing required field: messages")
 			return
 		}
 
@@ -4408,6 +4436,27 @@ func buildServerMux(lg *logger.Logger) http.Handler {
 			status := writeModelUnavailable(w, modelUnavailableMessage(anthropicReq.Model, kiroModel))
 			lg.LogResponse(status, r.URL.Path, time.Since(startTime), "", sessionID, fullUUID, reqResult.RequestID, reqResult.SeqNum)
 			return
+		}
+
+		// Server tools never reach Kiro (server_tools.go). Without a client tool
+		// the request is for the server tool, so it is refused; with one, it is
+		// served without it.
+		clientTools, unsupported := splitServerTools(anthropicReq.Tools)
+		if len(unsupported) > 0 {
+			message := serverToolsUnavailableMessage(unsupported)
+			if len(clientTools) == 0 && slices.Equal(unsupported, []string{webSearchKind}) {
+				status, text := serveWebSearch(w, r, lg, anthropicReq)
+				lg.LogResponse(status, r.URL.Path, time.Since(startTime), text, sessionID, fullUUID, reqResult.RequestID, reqResult.SeqNum)
+				return
+			}
+			if len(clientTools) == 0 {
+				lg.LogError(message)
+				status := writeNonStreamError(w, lg, http.StatusBadRequest, "invalid_request_error", message)
+				lg.LogResponse(status, r.URL.Path, time.Since(startTime), message, sessionID, fullUUID, reqResult.RequestID, reqResult.SeqNum)
+				return
+			}
+			lg.LogInfo("Server tools dropped from the request: " + strings.Join(unsupported, ", "))
+			anthropicReq.Tools = clientTools
 		}
 
 		// Comparison mode: shared timestamp for correlated saves

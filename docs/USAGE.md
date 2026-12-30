@@ -322,6 +322,16 @@ The `Request` log line shows how many were left out as `deferredTools=N`.
 |---|---|---|
 | `advanced.tool_search` | bool (default true) | The filter above. `false`: every tool goes to Kiro with its full definition, and the ones past the limit are dropped. |
 
+### Web search and other server tools
+
+Anthropic runs some tools on its own servers: web search, web fetch and code
+execution. Kiro has its own web search, and the proxy uses it for Claude Code's
+WebSearch: it needs no key or account beyond the Kiro login. Web fetch and code
+execution are not available and get a `400` that names the tool. A request that
+also has other tools is served without the server tool, and the log says which
+one was left out (`Server tools dropped from the request: web_fetch`).
+With `advanced.anthropic_direct` on, Anthropic runs them as usual.
+
 ### Token usage and counting
 
 The `input_tokens` Claude Code receives at the end of a response are the context
@@ -339,11 +349,13 @@ log line with `approxInputTokens=` on the `Request` line. A percentage above 100
 is capped at the model's limit, and one of 0 or less falls back to the estimate.
 
 `POST /v1/messages/count_tokens` returns an estimate from the size of the
-request, without the deferred tools Kiro would not receive. It does not contact
-Kiro and costs no credits. With `advanced.anthropic_direct` on, Anthropic
+request, without the deferred and server tools Kiro would not receive. It does
+not contact Kiro and costs no credits. With `advanced.anthropic_direct` on, Anthropic
 answers it instead.
 
-A request over 256 MB is refused with a `413` (`request_too_large`).
+A request over 256 MB is refused with a `413` (`request_too_large`). One that is
+not valid, such as a body that does not parse, gets a `400`
+(`invalid_request_error`). Both are JSON errors in Anthropic's format.
 
 When a conversation exceeds Kiro's input limit the error is exactly
 `prompt is too long: N tokens > M maximum`, which Claude Code recognizes and

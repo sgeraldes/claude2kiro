@@ -120,15 +120,30 @@ headers.
 
 ### Request Translation (main.go: `buildCodeWhispererRequest`)
 
-1. Extract messages from Anthropic format
+1. Extract messages from Anthropic format (see Request forms below)
 2. Convert to CodeWhisperer conversation history
 3. Map model names (e.g., `claude-sonnet-4-20250514` → `CLAUDE_SONNET_4_20250514_V1_0`)
-4. Leave out the tools the client has not loaded yet (see Tool search below) and
-   transform the other definitions to CodeWhisperer format
+4. Leave out the server tools (see Server tools below) and the tools the client
+   has not loaded yet (see Tool search below), and transform the other
+   definitions to CodeWhisperer format
 5. Add current Kiro protocol fields (`agentTaskType`, `additionalModelRequestFields`
    with `thinking`, `output_config.effort` and `max_tokens`, and `envState` when
    Claude Code sends an `<env>` system block)
 6. Add required AWS metadata (profileArn, customizationArn)
+
+#### Request forms
+
+The Anthropic API takes three fields as a string or as a list of blocks, and the
+proxy accepts both forms of each:
+
+- `system`. A string is the same as a list with one text block. An empty string
+  is no system prompt. A text block may carry `cache_control`, which is ignored.
+- `content` of a message.
+- `content` of a `tool_result`, which can also be absent.
+
+A body that does not parse, or that has no `model` or no `messages`, gets a `400`
+with `Content-Type: application/json` and an Anthropic envelope of type
+`invalid_request_error`. Nothing is sent to Kiro.
 
 #### Thinking (`advanced.thinking_mode`)
 
@@ -369,7 +384,7 @@ Kiro's percentage is relative to the catalog's `maxInputTokens`. Measured on 202
 
 ### Token counting (count_tokens.go)
 
-`POST /v1/messages/count_tokens` answers `{"input_tokens": N}`, where N is the size of the client's request in bytes / 4. With `advanced.tool_search` on, the deferred tools that `/v1/messages` would leave out are not counted (see Tool search below). When the request carries the session `metadata` that finds a recovered exchange, the turns of that exchange are counted, and so is a deferred tool the model called only in them. It does not contact Kiro, spend credits or read the token. The count comes from the client's request because building the Kiro request has side effects: it can refresh the model catalog, which calls Kiro, and it marks stored reasoning as recently used. The size therefore differs from that of the translated request.
+`POST /v1/messages/count_tokens` answers `{"input_tokens": N}`, where N is the size of the client's request in bytes / 4. With `advanced.tool_search` on, the deferred tools that `/v1/messages` would leave out are not counted (see Tool search below). Server tools are never counted, and a count that names one is answered. When the request carries the session `metadata` that finds a recovered exchange, the turns of that exchange are counted, and so is a deferred tool the model called only in them. It does not contact Kiro, spend credits or read the token. The count comes from the client's request because building the Kiro request has side effects: it can refresh the model catalog, which calls Kiro, and it marks stored reasoning as recently used. The size therefore differs from that of the translated request.
 
 With `advanced.anthropic_direct` on, the request is forwarded to Anthropic's own `/v1/messages/count_tokens` and the client gets that answer unchanged, as `/v1/messages` does in that mode.
 
@@ -392,6 +407,16 @@ Claude Code marks the tools it has not loaded with `defer_loading: true` and giv
 The filter runs before the `network.max_tools_per_request` cut, so a deferred tool never takes the place of one in use. The request log line counts the tools left out as `deferredTools=N`. With the switch off every tool is sent, as before.
 
 In the tool result Kiro receives, each `tool_reference` becomes a line of text, `Tool loaded: <tool_name>`, in the current message, in the history and in `tool_mode: none_text`. This happens with the switch on or off.
+
+### Server tools (server_tools.go)
+
+The Anthropic API runs some tools itself. A client asks for one with an entry of `tools` that has a versioned `type` (`web_search_20250305`, `web_fetch_*`, `code_execution_*`) and no `input_schema`. Kiro has none of them and answers `400 Invalid tool use format.` to a request that carries one, so the proxy never forwards them:
+
+- When `web_search` is all the request asks for, as Claude Code's WebSearch does, the proxy runs it (`web_search.go`) on the search Kiro offers at `POST /mcp` (`tools/call`, name `web_search`). The query is the text of the last user message after `Perform a web search for the query:`, cut to 200 characters. The answer has a `server_tool_use` block, a `web_search_tool_result` with the results and a text block that lists them; `allowed_domains` and `blocked_domains` are applied. No model is called. A failed search is reported in the answer as a `web_search_tool_result_error`.
+- When the request has no other tool and asks for another server tool, the client gets a `400` of type `invalid_request_error` that names the tool, for example `The web_fetch server tool is not available through this gateway`.
+- When the request also has client tools, it is served without the server tool, and the log says `Server tools dropped from the request: web_search`.
+
+Any versioned type without `input_schema` counts as a server tool, except the ones Anthropic defines and the client runs (`bash_*`, `computer_*`, `memory_*`, `text_editor_*`) and `tool_search_tool_*`, which are passed on as they came. In Anthropic direct mode the request is forwarded unchanged. `splitServerTools` is the one place that decides what happens to each kind.
 
 ### Context exceeded
 
