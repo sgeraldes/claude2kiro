@@ -227,7 +227,11 @@ gets a stable alias (`claude-kiro-<hash>`), and the proxy sends the real Kiro id
 upstream. The system prompt line that names the model is rewritten to the real
 model name and Kiro id, so the model answers truthfully about itself. The list is
 read from the running proxy when you run `claude2kiro desktop`; run it again after
-Kiro adds models.
+Kiro adds models. When Kiro's model list cannot be fetched, `/desktop/v1/models`
+lists the curated static models, as `/v1/models` does. When the proxy already
+running on the port is an older version without `/desktop`, the command says so,
+points Desktop at the plain routes and still launches it; restart the proxy on the
+current version and run `claude2kiro desktop` again to get the full model list.
 
 `claude2kiro disable` removes only its own entry. If the entry holds settings you
 added, it is saved as `<id>.removed.json` next to it. The copied MCP servers stay

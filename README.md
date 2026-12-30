@@ -71,7 +71,7 @@ Download binaries from:
 Claude2Kiro bootstraps a machine that has never had Claude Code or Claude Desktop on it:
 
 - `claude2kiro run` detects a missing `claude` CLI and offers to install it (Windows: winget's native `Anthropic.ClaudeCode` build — no Node.js needed — falling back to Anthropic's install script or npm; Linux/macOS: install script, then npm). It also seeds `~/.claude.json` so Claude Code skips its first-run onboarding/login wizard entirely — **no Anthropic account is needed for the CLI**.
-- `claude2kiro desktop` (Windows) detects a missing Claude Desktop, offers to install it via winget, and writes the gateway config that routes all Desktop surfaces (Chat, Cowork, Code) through the proxy, turns on the built-in browser, extensions and plugins, and copies your local MCP servers to that profile (details in [docs/USAGE.md](docs/USAGE.md)). Claude Desktop itself does require a one-time claude.ai sign-in on first launch. Model traffic still bills to your Kiro subscription, but note that Desktop gates its tabs by plan **client-side**: Chat works on a free account, while the Code and Cowork tabs only unlock with a paid claude.ai seat (Pro/Team/Enterprise) — the proxy cannot bypass that entitlement check.
+- `claude2kiro desktop` (Windows) detects a missing Claude Desktop, offers to install it via winget, and writes the gateway config that routes all Desktop surfaces (Chat, Cowork, Code) through the proxy, turns on the built-in browser, extensions and plugins, copies your local MCP servers to that profile, and lists every model of your Kiro account in Desktop's model picker through the proxy's `/desktop` routes (details in [docs/USAGE.md](docs/USAGE.md)). Claude Desktop itself does require a one-time claude.ai sign-in on first launch. Model traffic still bills to your Kiro subscription, but note that Desktop gates its tabs by plan **client-side**: Chat works on a free account, while the Code and Cowork tabs only unlock with a paid claude.ai seat (Pro/Team/Enterprise) — the proxy cannot bypass that entitlement check.
 
 ## Usage
 
@@ -319,6 +319,7 @@ Use this when you want to upgrade without reinstalling manually.
 | `claude2kiro run` | Launch Claude Code — attaches to a running proxy if one exists, else starts its own (`--no-attach` forces its own) |
 | `claude2kiro remote` | Launch Claude Code connected to an already-running proxy (TUI or server) |
 | `claude2kiro desktop` | Install/configure/launch Claude Desktop routed through the proxy (Windows) |
+| `claude2kiro models [--json]` | List your account's live Kiro models with credit multipliers and limits (`--json` for scripts) |
 | `claude2kiro update` | Download and switch to the latest released version |
 | `claude2kiro doctor [--json] [--offline]` | Read-only health report: token (including whether an Enterprise login has a Kiro profile), live model catalogue, proxy, Claude Code and Desktop routing, request settings |
 | `claude2kiro agents [session]` | Per-subagent stats (turns, ingested tokens, throughput) from local Claude Code transcripts |

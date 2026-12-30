@@ -116,8 +116,14 @@ func desktopModelHandler(next http.Handler, catalog func() []models.KiroModel) h
 				writeNonStreamError(w, nil, http.StatusMethodNotAllowed, "invalid_request_error", "Only GET is supported")
 				return
 			}
+			list := catalog()
+			if len(list) == 0 {
+				// Same fallback as /v1/models: offline or a cold catalog still
+				// lists the curated Claude models instead of an empty picker.
+				list = staticModelList()
+			}
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(desktopModels(catalog()))
+			_ = json.NewEncoder(w).Encode(desktopModels(list))
 		case "/v1/messages", countTokensPath:
 			if r.Method != http.MethodPost || rewriteDesktopModel(w, r, catalog) {
 				next.ServeHTTP(w, r)
@@ -213,6 +219,7 @@ func rewriteDesktopModel(w http.ResponseWriter, r *http.Request, catalog func() 
 			}
 			updated, changed, identityErr := rewriteDesktopIdentity(body, id, model)
 			if identityErr != nil {
+				allowOrigin(w, r)
 				writeNonStreamError(w, nil, http.StatusBadRequest, "invalid_request_error", "Invalid Desktop system identity content")
 				return false
 			}
@@ -220,6 +227,8 @@ func rewriteDesktopModel(w http.ResponseWriter, r *http.Request, catalog func() 
 				body = updated
 				_, start, end, err = desktopModelValue(body)
 				if err != nil {
+					allowOrigin(w, r)
+					writeNonStreamError(w, nil, http.StatusInternalServerError, "api_error", fmt.Sprintf("Failed to locate the model field after the identity rewrite: %v", err))
 					return false
 				}
 			}
@@ -234,12 +243,15 @@ func rewriteDesktopModel(w http.ResponseWriter, r *http.Request, catalog func() 
 		return io.NopCloser(io.MultiReader(bytes.NewReader(body[:start]), bytes.NewReader(replacement), bytes.NewReader(body[end:]))), nil
 	}
 	r.Body, _ = r.GetBody()
+	// The identity rewrite can change the body even when the model id stays,
+	// so the length is always recomputed from what the next handler reads.
+	r.ContentLength = int64(len(body))
 	if replacement != nil {
 		r.ContentLength = int64(len(body) - (end - start) + len(replacement))
-		if r.Header.Get("Content-Length") != "" {
-			r.Header = r.Header.Clone()
-			r.Header.Set("Content-Length", strconv.FormatInt(r.ContentLength, 10))
-		}
+	}
+	if r.Header.Get("Content-Length") != "" {
+		r.Header = r.Header.Clone()
+		r.Header.Set("Content-Length", strconv.FormatInt(r.ContentLength, 10))
 	}
 	return true
 }

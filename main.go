@@ -6300,8 +6300,17 @@ func launchDesktop() {
 	// 2b. Point Desktop's managed gateway config at the proxy. Without this,
 	// a fresh machine would launch Desktop routed straight to Anthropic.
 	if err := ensureDesktopModelsGatewayConfig(base); err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to write Claude Desktop gateway config: %v\n", err)
-		os.Exit(1)
+		if !errors.Is(err, errDesktopRoutesMissing) {
+			fmt.Fprintf(os.Stderr, "Failed to write Claude Desktop gateway config: %v\n", err)
+			os.Exit(1)
+		}
+		// An older proxy is on the port: point Desktop at its plain routes so
+		// it still works, and say how to get the Kiro model list.
+		fmt.Fprintln(os.Stderr, "The running proxy has no /desktop model routes. Desktop will use its plain routes; restart the proxy on the current version to get the full Kiro model list.")
+		if err := ensureDesktopGatewayConfig(base); err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to write Claude Desktop gateway config: %v\n", err)
+			os.Exit(1)
+		}
 	}
 
 	// 3. If Claude Desktop is already running, prompt before killing it.
@@ -8703,7 +8712,10 @@ func sendNonRetryableErrorEvent(w *keepaliveWriter, message string) {
 
 // sendClientError ends a streaming request with e: as a plain HTTP error, like
 // Anthropic's own API, when nothing has been sent yet, and as an SSE event once
-// the stream has started.
+// the stream has started. message_start goes out as soon as Kiro answers 200,
+// so only failures before that answer (connection, auth, 4xx/5xx from Kiro)
+// get an HTTP status; a failure after it is an error event inside the 200,
+// as with Anthropic's API once its stream has begun.
 func sendClientError(w *keepaliveWriter, e clientError) {
 	envelope := e.envelope()
 	if body, err := jsonStr.Marshal(envelope); err == nil && w.writeError(e.status, body) {

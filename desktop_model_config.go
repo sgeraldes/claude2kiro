@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -62,6 +63,10 @@ func desktopInferenceEntries(rows []desktopModel) []map[string]any {
 	return entries
 }
 
+// errDesktopRoutesMissing means the proxy on the port predates the /desktop
+// routes. The caller keeps Desktop working on the plain gateway URL.
+var errDesktopRoutesMissing = errors.New("the running proxy has no /desktop routes")
+
 func ensureDesktopModelsGatewayConfig(base string) error {
 	gateway := desktopGatewayURL(base)
 	client := &http.Client{Timeout: 10 * time.Second}
@@ -70,6 +75,9 @@ func ensureDesktopModelsGatewayConfig(base string) error {
 		return fmt.Errorf("read Desktop model routes: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return errDesktopRoutesMissing
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("Desktop model routes returned HTTP %d; rebuild and restart the proxy", resp.StatusCode)
 	}
