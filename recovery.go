@@ -665,7 +665,7 @@ func classifyRecoveryError(err error, ident identityRef, token TokenData, req re
 
 // postRecoveryRequest sends body to the backend with the same headers as any
 // request.
-func postRecoveryRequest(ctx context.Context, cfg *config.Config, token TokenData, body []byte) (*http.Response, error) {
+func postRecoveryRequest(ctx context.Context, cfg *config.Config, token TokenData, body []byte, do func(*http.Request) (*http.Response, error)) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.Advanced.CodeWhispererEndpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -674,7 +674,7 @@ func postRecoveryRequest(ctx context.Context, cfg *config.Config, token TokenDat
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("User-Agent", kiroide.UserAgent())
-	resp, err := proxyHttpClient.Do(req)
+	resp, err := do(req)
 	if err != nil {
 		return nil, err
 	}

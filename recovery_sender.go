@@ -53,8 +53,12 @@ func (s *recoverySender) prepare(req AnthropicRequest) error {
 // with the current identity's token or a refreshed one. It returns the response
 // when it is a 200 and a *kiroRejection when Kiro answered anything else.
 func (s *recoverySender) send(ctx context.Context) (*http.Response, error) {
+	return s.sendWith(ctx, proxyHttpClient.Do)
+}
+
+func (s *recoverySender) sendWith(ctx context.Context, do func(*http.Request) (*http.Response, error)) (*http.Response, error) {
 	for {
-		resp, err := postRecoveryRequest(ctx, s.cfg, *s.token, *s.body)
+		resp, err := postRecoveryRequest(ctx, s.cfg, *s.token, *s.body, do)
 		var rejection *kiroRejection
 		if !errors.As(err, &rejection) {
 			return resp, err

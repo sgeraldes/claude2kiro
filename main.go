@@ -1157,6 +1157,14 @@ func printModels() {
 		fmt.Fprintf(os.Stderr, "Error fetching models: %v\n", err)
 		os.Exit(1)
 	}
+	if slices.Contains(os.Args[2:], "--json") {
+		if err := json.NewEncoder(os.Stdout).Encode(list); err != nil {
+			fmt.Fprintf(os.Stderr, "Error writing models: %v\n", err)
+			os.Exit(1)
+		}
+		updateModelsDoc(list)
+		return
+	}
 
 	fmt.Printf("%d models available via Kiro (live from ListAvailableModels):\n\n", len(list))
 	fmt.Printf("%-20s %-22s %6s %9s %9s  %s\n", "MODEL ID", "NAME", "RATE", "MAX IN", "MAX OUT", "INPUTS")
@@ -4246,6 +4254,7 @@ func forwardToAnthropicWithHeaders(headers http.Header, body []byte) (*http.Resp
 // Every endpoint is behind guardLocal.
 func buildServerMux(lg *logger.Logger) http.Handler {
 	mux := http.NewServeMux()
+	mux.Handle("/desktop/", desktopModelHandler(mux, modelCatalog.Models))
 
 	// Warm the model catalog in the background so the first request doesn't pay
 	// the ListAvailableModels fetch latency. This also fires the OnChange hook,
@@ -4520,7 +4529,7 @@ func buildServerMux(lg *logger.Logger) http.Handler {
 			if cfg.Advanced.ComparisonMode {
 				capture = &capturedKiroEvents
 			}
-			responsePreview, responseStatus = handleStreamRequestCtx(r.Context(), w, anthropicReq, lg, sessionID, reqResult.RequestID, capture)
+			responsePreview, responseStatus = handleStreamRequestSince(r.Context(), startTime, w, anthropicReq, lg, sessionID, reqResult.RequestID, capture)
 		} else {
 			responseStatus = handleNonStreamRequestCtx(r.Context(), w, anthropicReq, lg, sessionID, reqResult.RequestID)
 		}
@@ -4901,6 +4910,11 @@ func handleStreamRequestWithLogger(w http.ResponseWriter, anthropicReq Anthropic
 // the text of the answer and the HTTP status the client got, for the log:
 // statusClientClosedRequest when it left before anything was sent.
 func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropicReq AnthropicRequest, lg *logger.Logger, sessionID, requestID string, capturedEvents *[]CapturedSSEEvent) (string, int) {
+	return handleStreamRequestSince(ctx, time.Now(), w, anthropicReq, lg, sessionID, requestID, capturedEvents)
+}
+
+func handleStreamRequestSince(ctx context.Context, startedAt time.Time, w http.ResponseWriter, anthropicReq AnthropicRequest, lg *logger.Logger, sessionID, requestID string, capturedEvents *[]CapturedSSEEvent) (string, int) {
+	timing := streamTiming{start: startedAt, handlerStart: time.Now(), outcome: "error"}
 	// Set SSE headers
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -4908,6 +4922,7 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 
 	if _, ok := w.(http.Flusher); !ok {
 		http.Error(w, "Streaming unsupported!", http.StatusInternalServerError)
+		lg.LogInfo(timing.summary(requestID, http.StatusInternalServerError, time.Now(), 0, time.Time{}))
 		return "", http.StatusInternalServerError
 	}
 
@@ -4920,17 +4935,26 @@ func handleStreamRequestCtx(ctx context.Context, w http.ResponseWriter, anthropi
 	keepalive := newKeepaliveWriter(w, config.Get().Network.StreamKeepaliveInterval, cancelStream)
 	defer keepalive.stop()
 
-	preview := streamAnswer(ctx, keepalive, anthropicReq, lg, sessionID, requestID, capturedEvents)
+	preview := streamAnswer(ctx, keepalive, anthropicReq, lg, sessionID, requestID, capturedEvents, &timing)
+	keepalive.stop()
+	finishedAt := time.Now()
+	// stop joins the only concurrent writer before sampling its counters.
+	if keepalive.gone {
+		timing.outcome = "client_write_error"
+	} else if ctx.Err() != nil {
+		timing.outcome = "cancelled"
+	}
 	status := keepalive.sentStatus()
 	if status == 0 {
 		status = statusClientClosedRequest
 	}
+	lg.LogInfo(timing.summary(requestID, status, finishedAt, keepalive.pingCount, keepalive.lastPing))
 	return preview, status
 }
 
 // streamAnswer is handleStreamRequestCtx once the response writer is ready. It
 // returns the text of the answer.
-func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq AnthropicRequest, lg *logger.Logger, sessionID, requestID string, capturedEvents *[]CapturedSSEEvent) string {
+func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq AnthropicRequest, lg *logger.Logger, sessionID, requestID string, capturedEvents *[]CapturedSSEEvent, timing *streamTiming) string {
 	var flusher http.Flusher = w
 
 	messageId := fmt.Sprintf("msg_%s", time.Now().Format("20060102150405"))
@@ -4998,6 +5022,7 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 
 	// Limit concurrent Kiro requests (live-tunable via max_concurrent_requests).
 	queuedAt := time.Now()
+	timing.queued = queuedAt
 
 	// clientGone reports a client that disconnected; nothing is sent to it and
 	// the backend request, bound to ctx, is already cancelled.
@@ -5009,14 +5034,16 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 			stage, shortID(cwReq.ConversationState.ConversationId), time.Since(queuedAt).Round(time.Millisecond)))
 		return true
 	}
-	if !kiroSema.acquireCtx(ctx) {
+	acquired := kiroSema.acquireCtx(ctx)
+	timing.queueEnd = time.Now()
+	if !acquired {
 		// The client left while the request waited for a slot; it never took
 		// one and the backend never saw it.
 		clientGone("while queued")
 		return ""
 	}
 	defer kiroSema.release()
-	queueWait := time.Since(queuedAt)
+	queueWait := timing.queueEnd.Sub(queuedAt)
 	var sentAt time.Time // when the attempt that answered was sent
 
 	// Send request with retry logic for transient errors
@@ -5079,8 +5106,8 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 		}
 
 		sent++
-		sentAt = time.Now()
-		resp, lastErr = proxyHttpClient.Do(proxyReq)
+		resp, lastErr = timing.dispatch(proxyReq, 0)
+		sentAt = timing.attempts[len(timing.attempts)-1].dispatched
 		if lastErr != nil {
 			if clientGone("before the backend answered") {
 				return ""
@@ -5265,31 +5292,35 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 	var responseText strings.Builder
 
 	delayMs := int(cfg.Network.StreamingDelayMax.Milliseconds())
-	started := false
+	// firstEvent in the parser log still measures the first translated event
+	// from the dispatch that produced it.
 	var firstEventAfter time.Duration
 	eventCount, toolBlockCount, outputChars := 0, 0, 0
 	hasTextContent := false
 
-	startMessage := func(inputTokens int) {
-		if started {
-			return
-		}
-		started = true
-		firstEventAfter = time.Since(sentAt)
-		sendSSEEvent(w, flusher, "message_start", map[string]any{
-			"type": "message_start",
-			"message": map[string]any{
-				"id":            messageId,
-				"type":          "message",
-				"role":          "assistant",
-				"content":       []any{},
-				"model":         anthropicReq.Model,
-				"stop_reason":   nil,
-				"stop_sequence": nil,
-				"usage":         usageObject(inputTokens, 0),
-			},
-		}, capturedEvents)
-		sendSSEEvent(w, flusher, "ping", map[string]string{"type": "ping"}, capturedEvents)
+	// The backend accepted the request. Acknowledge it before reading the body,
+	// which may stay silent or contain only internal reasoning for a while.
+	if clientGone("after the backend accepted the request") {
+		return ""
+	}
+	if sendSSEEvent(w, flusher, "message_start", map[string]any{
+		"type": "message_start",
+		"message": map[string]any{
+			"id":            messageId,
+			"type":          "message",
+			"role":          "assistant",
+			"content":       []any{},
+			"model":         anthropicReq.Model,
+			"stop_reason":   nil,
+			"stop_sequence": nil,
+			"usage":         usageObject(estimatedInputTokens(len(cwReqBody)), 0),
+		},
+	}, capturedEvents) {
+		timing.clientStart = time.Now()
+	}
+	sendSSEEvent(w, flusher, "ping", map[string]string{"type": "ping"}, capturedEvents)
+	if clientGone("while starting the stream") {
+		return ""
 	}
 	forward := func(e parser.SSEEvent) {
 		if ctx.Err() != nil {
@@ -5311,7 +5342,10 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 			}
 		}
 		eventCount++
-		sendSSEEvent(w, flusher, e.Event, e.Data, capturedEvents)
+		sent := sendSSEEvent(w, flusher, e.Event, e.Data, capturedEvents)
+		if sent && e.Event == "content_block_delta" && timing.clientDelta.IsZero() {
+			timing.clientDelta = time.Now()
+		}
 		if delayMs > 0 {
 			// The pause ends when the client leaves; nothing more is sent
 			// and the read loop ends through the client-gone path.
@@ -5348,8 +5382,8 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 		refreshedFor: refreshedFor, adopt: adopt, logInfo: lg.LogInfo, logError: lg.LogError,
 	}
 	for recoveries := 0; ; {
-		backendBody := newLastReadReader(resp.Body, time.Now()) // the headers just arrived
-		body := io.TeeReader(backendBody, &rawResp)
+		backendBody := newLastReadReader(resp.Body, time.Now())
+		body := io.TeeReader(streamFirstByteReader{backendBody, &timing.firstByte}, &rawResp)
 		readErr = nil
 		for {
 			payload, err := parser.ReadFramePayload(body)
@@ -5362,11 +5396,25 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 				}
 				break
 			}
+			if timing.firstFrame.IsZero() {
+				timing.firstFrame = time.Now()
+			}
 			events := translator.Translate(payload)
 			if len(events) == 0 {
 				continue
 			}
-			startMessage(estimatedInputTokens(len(cwReqBody))) // the measured count comes with message_delta
+			if timing.firstContent.IsZero() {
+				timing.firstContent = time.Now()
+				firstEventAfter = timing.firstContent.Sub(sentAt)
+			}
+			if timing.firstDelta.IsZero() {
+				for _, e := range events {
+					if e.Event == "content_block_delta" {
+						timing.firstDelta = time.Now()
+						break
+					}
+				}
+			}
 			restoreToolNames(events, toolNames)
 			emitter.push(events)
 		}
@@ -5400,7 +5448,7 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 		text, tools := emitter.endAttempt()
 		var what string
 		if kind == interruptResend && strings.TrimSpace(text) == "" {
-			// Path 1: nothing reached the client; send the same request again.
+			// Path 1: no answer content reached the client; send the same request again.
 			what = "resending the same request"
 			if !sleepCtx(ctx, recoveryBackoff()) {
 				break
@@ -5425,8 +5473,9 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 		resp.Body.Close()
 		resp = nil
 		logMetering()
-		sentAt = time.Now()
-		next, err := recovery.send(ctx)
+		next, err := recovery.sendWith(ctx, func(req *http.Request) (*http.Response, error) {
+			return timing.dispatch(req, recoveries)
+		})
 		if err != nil {
 			if clientGone("before the recovery request was answered") {
 				return ""
@@ -5445,6 +5494,7 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 			return ""
 		}
 		resp = next
+		sentAt = timing.attempts[len(timing.attempts)-1].dispatched
 		translator = parser.NewStreamTranslator()
 		rawResp.Reset()
 	}
@@ -5512,11 +5562,12 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 			"usage": usageObject(inputTokens, estimatedOutputTokens(outputChars)),
 		}, capturedEvents)
 		sendSSEEvent(w, flusher, "message_stop", map[string]any{"type": "message_stop"}, capturedEvents)
+		timing.outcome = "complete"
 	} else if translator.StopReason() == "max_tokens" {
 		// The model spent its whole output budget (on reasoning) before it
 		// wrote anything. Say so in a normal message instead of an error.
 		lg.LogError(outputLimitLogLine(translator.BackendStopReason(), translator.ReasoningChars(), rawResp.Len()))
-		startMessage(estimatedInputTokens(len(cwReqBody)))
+		timing.outcome = "output_limit"
 		sendSSEEvent(w, flusher, "content_block_start", map[string]any{
 			"type":          "content_block_start",
 			"index":         0,
@@ -5540,7 +5591,7 @@ func streamAnswer(ctx context.Context, w *keepaliveWriter, anthropicReq Anthropi
 		lg.LogError(fmt.Sprintf("WARNING: Parser returned 0 events from %d bytes response (stopReason=%s reasoningChars=%d)",
 			rawResp.Len(), backendStopReasonLabel(translator.BackendStopReason()), translator.ReasoningChars()))
 		lg.LogError("Sending empty response due to no parsed events")
-		startMessage(estimatedInputTokens(len(cwReqBody)))
+		timing.outcome = "empty_response"
 		contentBlockStart := map[string]any{
 			"content_block": map[string]any{"text": "[Error: No response received from backend]", "type": "text"},
 			"index":         0,
@@ -6248,7 +6299,7 @@ func launchDesktop() {
 
 	// 2b. Point Desktop's managed gateway config at the proxy. Without this,
 	// a fresh machine would launch Desktop routed straight to Anthropic.
-	if err := ensureDesktopGatewayConfig(base); err != nil {
+	if err := ensureDesktopModelsGatewayConfig(base); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to write Claude Desktop gateway config: %v\n", err)
 		os.Exit(1)
 	}
@@ -8456,12 +8507,12 @@ func (e *malformedToolInputError) Error() string {
 	return fmt.Sprintf("backend sent malformed tool input for tool %s (%s): %v", e.name, e.id, e.err)
 }
 
-// sendSSEEvent sends an SSE event and optionally captures it
-func sendSSEEvent(w http.ResponseWriter, flusher http.Flusher, eventType string, data any, capturedEvents *[]CapturedSSEEvent) {
-
+// sendSSEEvent sends an SSE event and optionally captures it. It reports
+// whether the client write and flush succeeded.
+func sendSSEEvent(w http.ResponseWriter, flusher http.Flusher, eventType string, data any, capturedEvents *[]CapturedSSEEvent) bool {
 	json, err := jsonStr.Marshal(data)
 	if err != nil {
-		return
+		return false
 	}
 
 	// Capture event if capturedEvents is provided
@@ -8475,10 +8526,13 @@ func sendSSEEvent(w http.ResponseWriter, flusher http.Flusher, eventType string,
 	// One write per frame: the keepalive ping shares this writer and must
 	// never land between an event line and its data line.
 	if _, err := io.WriteString(w, "event: "+eventType+"\ndata: "+string(json)+"\n\n"); err != nil {
-		return // the client is gone; the handler learns it from the request context
+		return false // the client is gone; the handler learns it from the request context
+	}
+	if stream, ok := flusher.(*keepaliveWriter); ok {
+		return stream.flush()
 	}
 	flusher.Flush()
-
+	return true
 }
 
 // isInvalidBearerToken reports whether a CodeWhisperer 403 body indicates an
