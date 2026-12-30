@@ -412,11 +412,15 @@ In the tool result Kiro receives, each `tool_reference` becomes a line of text, 
 
 The Anthropic API runs some tools itself. A client asks for one with an entry of `tools` that has a versioned `type` (`web_search_20250305`, `web_fetch_*`, `code_execution_*`) and no `input_schema`. Kiro has none of them and answers `400 Invalid tool use format.` to a request that carries one, so the proxy never forwards them:
 
-- When `web_search` is all the request asks for, as Claude Code's WebSearch does, the proxy runs it (`web_search.go`) on the search Kiro offers at `POST /mcp` (`tools/call`, name `web_search`). The query is the text of the last user message after `Perform a web search for the query:`, cut to 200 characters. The answer has a `server_tool_use` block, a `web_search_tool_result` with the results and a text block that lists them; `allowed_domains` and `blocked_domains` are applied. No model is called. A failed search is reported in the answer as a `web_search_tool_result_error`.
+- When `web_search` is all the request asks for, as Claude Code's WebSearch does, the proxy runs it (`web_search.go`) on the search Kiro offers at `POST /mcp` (`tools/call`, name `web_search`). The query is the text of the last user message after `Perform a web search for the query:`, cut to 200 characters. The answer has a `server_tool_use` block, a `web_search_tool_result` with the results and a text block that lists them; `allowed_domains` or `blocked_domains` is applied (both together get a `400`): each entry is compared by host name, ignoring case, scheme, port, path and a trailing dot, and covers its subdomains. `max_uses` and `user_location` are ignored: one search runs. A rejected bearer or spent credits are recovered as in a chat request, fallback identities included. No model is called. A failed search is reported in the answer as a `web_search_tool_result_error`.
 - When the request has no other tool and asks for another server tool, the client gets a `400` of type `invalid_request_error` that names the tool, for example `The web_fetch server tool is not available through this gateway`.
-- When the request also has client tools, it is served without the server tool, and the log says `Server tools dropped from the request: web_search`.
+- When the request also has client tools, it is served without the server tool (the proxy would have to run a tool in the middle of the model's turn; Claude Code and Desktop ask for web search in a request of its own, so their search is not affected), and the log says `Server tools dropped from the request: web_search`.
 
 Any versioned type without `input_schema` counts as a server tool, except the ones Anthropic defines and the client runs (`bash_*`, `computer_*`, `memory_*`, `text_editor_*`) and `tool_search_tool_*`, which are passed on as they came. In Anthropic direct mode the request is forwarded unchanged. `splitServerTools` is the one place that decides what happens to each kind.
+
+### Model list (`GET /v1/models`)
+
+Claude Desktop lists only ids that look like Anthropic ones, unless the row carries `anthropic_family_tier`. The proxy sets it to `sonnet` on every id without `claude`, so the Kiro models of other vendors appear in its picker. Claude rows do not carry it.
 
 ### Context exceeded
 

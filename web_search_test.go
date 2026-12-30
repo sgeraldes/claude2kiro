@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -100,5 +101,61 @@ func TestWebSearchFailureIsReportedInTheAnswer(t *testing.T) {
 				t.Errorf("status = %d, body %s", rec.Code, body)
 			}
 		})
+	}
+}
+
+// Spent credits move the search to the fallback identity, and a bearer replaced
+// on disk while the search was out is adopted.
+func TestWebSearchRecoversTheIdentity(t *testing.T) {
+	renewed := primaryToken()
+	renewed.AccessToken = "renewed-token"
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		before func(t *testing.T)
+		want   string
+	}{
+		"credits spent": {http.StatusPaymentRequired, `{"reason":"MONTHLY_REQUEST_COUNT"}`, func(*testing.T) {}, "kiro2-token"},
+		"bearer rejected": {http.StatusForbidden, `{"message":"The bearer token included in the request is invalid."}`,
+			func(t *testing.T) { writeIdentityToken(t, "", renewed) }, "renewed-token"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var bearers []string
+			answer := searchAnswer(t, twoResults)
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				bearers = append(bearers, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+				if len(bearers) == 1 {
+					tc.before(t)
+					w.WriteHeader(tc.status)
+					w.Write([]byte(tc.body))
+					return
+				}
+				w.Write([]byte(answer))
+			}))
+			t.Cleanup(backend.Close)
+			withIdentities(t, map[string]TokenData{"": primaryToken(), "kiro2": fallbackToken()})
+			failoverConfig(t, backend.URL, "kiro2")
+			rec := postToMux(searchRequest(false, webSearchTool))
+			if !strings.Contains(rec.Body.String(), "FIRST") || len(bearers) != 2 || bearers[1] != tc.want {
+				t.Fatalf("bearers = %v, want the second to be %s; body %s", bearers, tc.want, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestFilterByDomainNormalizesBothSides(t *testing.T) {
+	for _, entry := range []string{"example.com", "EXAMPLE.com", "https://example.com/path", "example.com:443", "example.com."} {
+		got := filterByDomain([]webSearchResult{{URL: "https://Blog.Example.COM./a"}, {URL: "https://evilexample.com/b"}}, nil, []string{entry})
+		if len(got) != 1 || got[0].URL != "https://evilexample.com/b" {
+			t.Errorf("blocked %q left %v", entry, got)
+		}
+	}
+}
+
+func TestWebSearchRefusesBothDomainLists(t *testing.T) {
+	searchBackend(t, &bodyLog{}, http.StatusOK, searchAnswer(t, twoResults))
+	rec := postToMux(searchRequest(false, `{"type":"web_search_20250305","name":"web_search","allowed_domains":["a.com"],"blocked_domains":["b.com"]}`))
+	if got := assertInvalidRequest(t, rec); !strings.Contains(got, "not both") {
+		t.Errorf("message = %q", got)
 	}
 }

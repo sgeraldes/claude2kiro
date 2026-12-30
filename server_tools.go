@@ -15,7 +15,7 @@ import (
 
 // versionedToolType matches the type of a tool Anthropic defines: its kind and
 // the date of its version.
-var versionedToolType = regexp.MustCompile(`^([a-z][a-z_]*)_\d{8}$`)
+var versionedToolType = regexp.MustCompile(`^([a-z][a-z0-9_]*)_\d{8}$`)
 
 // notServerTools are the kinds with a versioned type and no input_schema that
 // are left as they came: Anthropic defines the first four but the client runs
