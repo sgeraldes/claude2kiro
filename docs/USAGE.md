@@ -207,6 +207,20 @@ eval "$(claude2kiro export)"
 `claude2kiro export --show-token` prints the Kiro access token as the API key instead, for
 tools that want the real token. Treat that output as a secret.
 
+### What `claude2kiro desktop` configures
+
+It writes the gateway entry of Claude Desktop and keeps every other key the entry
+already has. It also turns on, unless the entry sets them, the built-in browser,
+desktop extensions and adding plugin marketplaces and plugins
+(`builtinBrowserEnabled`, `isDesktopExtensionEnabled`,
+`userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`). To turn one off,
+set it to `false` in the entry.
+
+With Desktop closed it copies the local MCP servers of your claude.ai profile
+(`mcpServers` in `claude_desktop_config.json`) to the gateway profile. A server
+the gateway profile already has is not replaced. Code sessions use the plugins
+and skills of `~/.claude` in both modes.
+
 ## Update flow
 
 If installed via the quick installers, Claude2Kiro uses a launcher plus a versioned binary.

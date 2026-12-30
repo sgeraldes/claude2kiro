@@ -6147,12 +6147,21 @@ func ensureDesktopGatewayConfig(baseURL string) error {
 	// schema: kind "static" → apiKey flatKey:"inferenceGatewayApiKey"); an
 	// unrecognized field like inferenceApiKey is silently ignored, leaving the
 	// gateway credential-less and the config rejected.
-	if err := writeJSON(filepath.Join(dir, desktopGatewayConfigID+".json"), map[string]any{
-		"inferenceProvider":       "gateway",
-		"inferenceGatewayBaseUrl": baseURL,
-		"inferenceCredentialKind": "static",
-		"inferenceGatewayApiKey":  desktopGatewayDummyAPIKey,
-	}); err != nil {
+	entryPath := filepath.Join(dir, desktopGatewayConfigID+".json")
+	entry, err := readJSONObject(entryPath)
+	if err != nil {
+		return err
+	}
+	for key, value := range desktopFeatureDefaults {
+		if _, set := entry[key]; !set {
+			entry[key] = value
+		}
+	}
+	entry["inferenceProvider"] = "gateway"
+	entry["inferenceGatewayBaseUrl"] = baseURL
+	entry["inferenceCredentialKind"] = "static"
+	entry["inferenceGatewayApiKey"] = desktopGatewayDummyAPIKey
+	if err := writeJSON(entryPath, entry); err != nil {
 		return err
 	}
 
@@ -6287,6 +6296,14 @@ func launchDesktop() {
 			fmt.Println("Leaving the running instance as-is. Nothing launched.")
 			return
 		}
+	}
+
+	// 3b. Desktop is closed now, so the file it keeps its MCP servers in can be
+	// written.
+	if added, err := copyDesktopMCPServers(os.Getenv("LOCALAPPDATA")); err != nil {
+		fmt.Fprintf(os.Stderr, "Could not copy the MCP servers to the gateway profile: %v\n", err)
+	} else if added > 0 {
+		fmt.Printf("Added %d MCP server(s) of your claude.ai profile to the gateway profile.\n", added)
 	}
 
 	// 4. Launch the Claude Desktop Store app via its AppUserModelId.
