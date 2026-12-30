@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/sgeraldes/claude2kiro/internal/desktopcfg"
+
 	"github.com/sgeraldes/claude2kiro/internal/config"
 )
 
@@ -173,11 +175,11 @@ func TestEnsureDesktopGatewayConfigWritesConfig(t *testing.T) {
 	if err := json.Unmarshal(metaData, &meta); err != nil {
 		t.Fatal(err)
 	}
-	if meta["appliedId"] != desktopGatewayConfigID {
+	if meta["appliedId"] != desktopcfg.GatewayID {
 		t.Errorf("appliedId = %v", meta["appliedId"])
 	}
 
-	entryData, err := os.ReadFile(filepath.Join(dir, desktopGatewayConfigID+".json"))
+	entryData, err := os.ReadFile(filepath.Join(dir, desktopcfg.GatewayID+".json"))
 	if err != nil {
 		t.Fatalf("read entry json: %v", err)
 	}
@@ -213,7 +215,7 @@ func TestEnsureDesktopGatewayConfigUpdatesPort(t *testing.T) {
 	}
 
 	dir := filepath.Join(localAppData, "Claude-3p", "configLibrary")
-	entryData, err := os.ReadFile(filepath.Join(dir, desktopGatewayConfigID+".json"))
+	entryData, err := os.ReadFile(filepath.Join(dir, desktopcfg.GatewayID+".json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +253,7 @@ func TestEnsureDesktopGatewayConfigLeavesForeignConfig(t *testing.T) {
 	if string(data) != foreign {
 		t.Errorf("foreign managed config was overwritten: %s", data)
 	}
-	if _, err := os.Stat(filepath.Join(dir, desktopGatewayConfigID+".json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, desktopcfg.GatewayID+".json")); !os.IsNotExist(err) {
 		t.Error("claude2kiro entry was written alongside a foreign config")
 	}
 }

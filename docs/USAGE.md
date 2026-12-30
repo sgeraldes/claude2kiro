@@ -214,10 +214,16 @@ already has. It also turns on, unless the entry sets them, the built-in browser,
 desktop extensions and adding plugin marketplaces and plugins
 (`builtinBrowserEnabled`, `isDesktopExtensionEnabled`,
 `userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`). To turn one off,
-set it to `false` in the entry.
+set it to `false` in the entry. A configuration file that is not valid JSON is
+left as it is and the command stops.
+
+`claude2kiro disable` removes only its own entry. If the entry holds settings you
+added, it is saved as `<id>.removed.json` next to it. The copied MCP servers stay
+in the gateway profile.
 
 With Desktop closed it copies the local MCP servers of your claude.ai profile
-(`mcpServers` in `claude_desktop_config.json`) to the gateway profile. A server
+(`mcpServers` in `%APPDATA%\Claude\claude_desktop_config.json`, or the Store
+package's copy if it is newer) to the gateway profile. A server
 the gateway profile already has is not replaced. Code sessions use the plugins
 and skills of `~/.claude` in both modes.
 

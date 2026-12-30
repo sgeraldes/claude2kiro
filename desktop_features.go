@@ -1,54 +1,41 @@
 package main
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
+
+	"github.com/sgeraldes/claude2kiro/internal/desktopcfg"
 )
 
-// desktopFeatureDefaults are the features Claude Desktop ships turned off, or
-// unset, in gateway mode. Each is written only when the entry does not set it,
-// so a choice made in Desktop or by hand stays.
-var desktopFeatureDefaults = map[string]any{
-	"builtinBrowserEnabled":         true,
-	"isDesktopExtensionEnabled":     true,
-	"userPluginMarketplacesEnabled": true,
-	"userPluginUploadsEnabled":      true,
-}
-
-// readJSONObject reads a JSON object; a missing file is an empty one.
-func readJSONObject(path string) (map[string]any, error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return map[string]any{}, nil
+// desktopLocalAppData is the folder Claude Desktop keeps its gateway profile in.
+func desktopLocalAppData() (string, error) {
+	if dir := os.Getenv("LOCALAPPDATA"); dir != "" {
+		return dir, nil
 	}
+	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	object := map[string]any{}
-	if err := json.Unmarshal(data, &object); err != nil {
-		return nil, fmt.Errorf("existing %s can't be parsed (%w) — not overwriting", path, err)
-	}
-	return object, nil
+	return filepath.Join(home, "AppData", "Local"), nil
 }
 
 // consumerDesktopConfig is the claude_desktop_config.json of the claude.ai
-// profile of Claude Desktop. The Store package keeps it in its own folder on
-// some installs.
+// profile of Claude Desktop. The Store package keeps its own copy on some
+// installs, so with two the one written last is the one in use.
 func consumerDesktopConfig(localAppData string) string {
 	paths := []string{filepath.Join(localAppData, "Packages", "Claude_pzs8sxrjxfjjc", "LocalCache", "Roaming", "Claude", "claude_desktop_config.json")}
 	if appData := os.Getenv("APPDATA"); appData != "" {
-		paths = append([]string{filepath.Join(appData, "Claude", "claude_desktop_config.json")}, paths...)
+		paths = append(paths, filepath.Join(appData, "Claude", "claude_desktop_config.json"))
 	}
+	newest, at := "", time.Time{}
 	for _, path := range paths {
-		if _, err := os.Stat(path); err == nil {
-			return path
+		if info, err := os.Stat(path); err == nil && info.ModTime().After(at) {
+			newest, at = path, info.ModTime()
 		}
 	}
-	return ""
+	return newest
 }
 
 // copyDesktopMCPServers gives the gateway profile the local MCP servers of the
@@ -60,7 +47,7 @@ func copyDesktopMCPServers(localAppData string) (int, error) {
 	if source == "" {
 		return 0, nil
 	}
-	from, err := readJSONObject(source)
+	from, err := desktopcfg.ReadObject(source)
 	if err != nil {
 		return 0, err
 	}
@@ -69,12 +56,15 @@ func copyDesktopMCPServers(localAppData string) (int, error) {
 		return 0, nil
 	}
 	path := filepath.Join(localAppData, "Claude-3p", "claude_desktop_config.json")
-	config, err := readJSONObject(path)
+	config, err := desktopcfg.ReadObject(path)
 	if err != nil {
 		return 0, err
 	}
 	own, ok := config["mcpServers"].(map[string]any)
 	if !ok {
+		if config["mcpServers"] != nil {
+			return 0, fmt.Errorf("mcpServers in %s is not an object — not overwriting", path)
+		}
 		own = map[string]any{}
 	}
 	added := 0
@@ -88,10 +78,8 @@ func copyDesktopMCPServers(localAppData string) (int, error) {
 		return 0, nil
 	}
 	config["mcpServers"] = own
-	data, err := json.MarshalIndent(config, "", "  ")
-	if err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return 0, err
 	}
-	// The servers' env blocks can hold secrets.
-	return added, os.WriteFile(path, data, 0o600)
+	return added, desktopcfg.WriteObject(path, config)
 }

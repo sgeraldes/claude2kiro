@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/sgeraldes/claude2kiro/internal/desktopcfg"
 )
 
 func writeTestJSON(t *testing.T, path string, v any) {
@@ -192,5 +194,31 @@ func TestCleanupClaude2KiroConfigRemovesPersistentEffects(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("%s still exists after cleanup", path)
 		}
+	}
+}
+
+func TestRemoveDesktopGatewayKeepsWhatIsNotOurs(t *testing.T) {
+	dir := t.TempDir()
+	writeTestJSON(t, filepath.Join(dir, "_meta.json"), map[string]any{
+		"appliedId": desktopcfg.GatewayID,
+		"entries":   []any{map[string]any{"id": desktopcfg.GatewayID}, map[string]any{"id": "other"}},
+	})
+	writeTestJSON(t, filepath.Join(dir, "other.json"), map[string]any{"name": "other"})
+	writeTestJSON(t, filepath.Join(dir, desktopcfg.GatewayID+".json"), map[string]any{"deploymentDisplayName": "Mine"})
+
+	if _, err := removeDesktopGateway(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	meta := readTestJSON(t, filepath.Join(dir, "_meta.json"))
+	if meta["appliedId"] != nil || len(meta["entries"].([]any)) != 1 {
+		t.Errorf("_meta.json = %v", meta)
+	}
+	readTestJSON(t, filepath.Join(dir, "other.json"))
+	if readTestJSON(t, filepath.Join(dir, desktopcfg.GatewayID+".removed.json"))["deploymentDisplayName"] != "Mine" {
+		t.Error("the user's settings were not saved")
+	}
+	if actions, err := removeDesktopGateway(dir); err != nil || len(actions) != 0 {
+		t.Errorf("second run = %v, %v", actions, err)
 	}
 }
