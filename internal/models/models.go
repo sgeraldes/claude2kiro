@@ -733,6 +733,19 @@ type apiModel struct {
 	DisplayName    string `json:"display_name"`
 	MaxInputTokens int    `json:"max_input_tokens,omitempty"`
 	MaxTokens      int    `json:"max_tokens,omitempty"`
+	// FamilyTier keeps a model that is not Claude in Claude Desktop's picker:
+	// discovery drops every id that does not look like an Anthropic one, unless
+	// the row names the family it stands in for.
+	FamilyTier string `json:"anthropic_family_tier,omitempty"`
+}
+
+// familyTier is the family a model that is not Claude is listed under, none for
+// a Claude model.
+func familyTier(id string) string {
+	if strings.Contains(strings.ToLower(id), "claude") {
+		return ""
+	}
+	return "sonnet"
 }
 
 // apiModelList is the Anthropic Models API list envelope.
@@ -767,6 +780,7 @@ func RenderModelsAPI(list []KiroModel) string {
 			DisplayName:    name,
 			MaxInputTokens: m.TokenLimits.MaxInputTokens,
 			MaxTokens:      m.TokenLimits.MaxOutputTokens,
+			FamilyTier:     familyTier(m.ModelID),
 		})
 	}
 	if len(out.Data) > 0 {
