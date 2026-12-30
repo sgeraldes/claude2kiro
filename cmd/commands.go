@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sgeraldes/claude2kiro/internal/attachments"
 	"github.com/sgeraldes/claude2kiro/internal/config"
+	"github.com/sgeraldes/claude2kiro/internal/desktopcfg"
 	"github.com/sgeraldes/claude2kiro/internal/diagnostics"
 	"github.com/sgeraldes/claude2kiro/internal/kiroide"
 	"github.com/sgeraldes/claude2kiro/internal/profile"
@@ -1036,15 +1038,10 @@ func cleanupLaunchScripts(paths cleanupPaths) ([]string, error) {
 func cleanupClaudeDesktop(paths cleanupPaths) ([]string, error) {
 	var actions []string
 	if paths.localAppData != "" {
-		configLibrary := filepath.Join(paths.localAppData, "Claude-3p", "configLibrary")
-		if isClaude2KiroDesktopConfig(configLibrary) {
-			removed, err := removeAllIfExists(configLibrary)
-			if err != nil {
-				return actions, err
-			}
-			if removed {
-				actions = append(actions, "removed Claude Desktop gateway config")
-			}
+		done, err := removeDesktopGateway(filepath.Join(paths.localAppData, "Claude-3p", "configLibrary"))
+		actions = append(actions, done...)
+		if err != nil {
+			return actions, err
 		}
 	}
 	if paths.appData != "" {
@@ -1058,6 +1055,63 @@ func cleanupClaudeDesktop(paths cleanupPaths) ([]string, error) {
 		}
 	}
 	return actions, nil
+}
+
+// removeDesktopGateway takes the claude2kiro entry out of Desktop's
+// configLibrary. Other entries stay, and settings added to our entry are saved
+// next to it.
+func removeDesktopGateway(dir string) ([]string, error) {
+	entryPath := filepath.Join(dir, desktopcfg.GatewayID+".json")
+	metaPath := filepath.Join(dir, "_meta.json")
+	meta, err := desktopcfg.ReadObject(metaPath)
+	if err != nil {
+		return []string{fmt.Sprintf("left the Claude Desktop config: %v", err)}, nil
+	}
+	entries, _ := meta["entries"].([]any)
+	kept := slices.DeleteFunc(slices.Clone(entries), func(e any) bool {
+		m, _ := e.(map[string]any)
+		return m["id"] == desktopcfg.GatewayID
+	})
+	listed := len(kept) != len(entries) || meta["appliedId"] == desktopcfg.GatewayID
+
+	var actions []string
+	if entry, err := desktopcfg.ReadObject(entryPath); err != nil || desktopcfg.HasOwnSettings(entry) {
+		saved := filepath.Join(dir, desktopcfg.GatewayID+".removed.json")
+		if err := os.Rename(entryPath, saved); err != nil {
+			return actions, err
+		}
+		actions = append(actions, "saved the settings of the Claude Desktop entry in "+saved)
+	}
+	removed, err := removeFileIfExists(entryPath)
+	if err != nil {
+		return actions, err
+	}
+	if !listed && !removed && len(actions) == 0 {
+		return nil, nil
+	}
+
+	if meta["appliedId"] == desktopcfg.GatewayID {
+		delete(meta, "appliedId")
+	}
+	meta["entries"] = kept
+	if len(kept) == 0 && len(meta) == 1 {
+		_, err = removeFileIfExists(metaPath)
+	} else {
+		err = desktopcfg.WriteObject(metaPath, meta)
+	}
+	if err != nil {
+		return actions, err
+	}
+	left, err := os.ReadDir(dir)
+	if err != nil {
+		return actions, err
+	}
+	if len(left) == 0 {
+		if err := os.Remove(dir); err != nil {
+			return actions, err
+		}
+	}
+	return append(actions, "removed Claude Desktop gateway config"), nil
 }
 
 func isClaude2KiroDesktopConfig(path string) bool {

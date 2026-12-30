@@ -207,6 +207,26 @@ eval "$(claude2kiro export)"
 `claude2kiro export --show-token` prints the Kiro access token as the API key instead, for
 tools that want the real token. Treat that output as a secret.
 
+### What `claude2kiro desktop` configures
+
+It writes the gateway entry of Claude Desktop and keeps every other key the entry
+already has. It also turns on, unless the entry sets them, the built-in browser,
+desktop extensions and adding plugin marketplaces and plugins
+(`builtinBrowserEnabled`, `isDesktopExtensionEnabled`,
+`userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`). To turn one off,
+set it to `false` in the entry. A configuration file that is not valid JSON is
+left as it is and the command stops.
+
+`claude2kiro disable` removes only its own entry. If the entry holds settings you
+added, it is saved as `<id>.removed.json` next to it. The copied MCP servers stay
+in the gateway profile.
+
+With Desktop closed it copies the local MCP servers of your claude.ai profile
+(`mcpServers` in `%APPDATA%\Claude\claude_desktop_config.json`, or the Store
+package's copy if it is newer) to the gateway profile. A server
+the gateway profile already has is not replaced. Code sessions use the plugins
+and skills of `~/.claude` in both modes.
+
 ## Update flow
 
 If installed via the quick installers, Claude2Kiro uses a launcher plus a versioned binary.
@@ -322,6 +342,16 @@ The `Request` log line shows how many were left out as `deferredTools=N`.
 |---|---|---|
 | `advanced.tool_search` | bool (default true) | The filter above. `false`: every tool goes to Kiro with its full definition, and the ones past the limit are dropped. |
 
+### Web search and other server tools
+
+Anthropic runs some tools on its own servers: web search, web fetch and code
+execution. Kiro has its own web search, and the proxy uses it for Claude Code's
+WebSearch: it needs no key or account beyond the Kiro login. Web fetch and code
+execution are not available and get a `400` that names the tool. A request that
+also has other tools is served without the server tool, and the log says which
+one was left out (`Server tools dropped from the request: web_fetch`).
+With `advanced.anthropic_direct` on, Anthropic runs them as usual.
+
 ### Token usage and counting
 
 The `input_tokens` Claude Code receives at the end of a response are the context
@@ -339,11 +369,13 @@ log line with `approxInputTokens=` on the `Request` line. A percentage above 100
 is capped at the model's limit, and one of 0 or less falls back to the estimate.
 
 `POST /v1/messages/count_tokens` returns an estimate from the size of the
-request, without the deferred tools Kiro would not receive. It does not contact
-Kiro and costs no credits. With `advanced.anthropic_direct` on, Anthropic
+request, without the deferred and server tools Kiro would not receive. It does
+not contact Kiro and costs no credits. With `advanced.anthropic_direct` on, Anthropic
 answers it instead.
 
-A request over 256 MB is refused with a `413` (`request_too_large`).
+A request over 256 MB is refused with a `413` (`request_too_large`). One that is
+not valid, such as a body that does not parse, gets a `400`
+(`invalid_request_error`). Both are JSON errors in Anthropic's format.
 
 When a conversation exceeds Kiro's input limit the error is exactly
 `prompt is too long: N tokens > M maximum`, which Claude Code recognizes and

@@ -36,8 +36,8 @@ func tooLargeMessage() string {
 }
 
 // handleCountTokens answers POST /v1/messages/count_tokens with an estimate:
-// the bytes of the client's request / 4, without the deferred tools Kiro would
-// not receive. It never contacts Kiro and never reads the token. In Anthropic
+// the bytes of the client's request / 4, without the deferred and server tools
+// Kiro would not receive. It never contacts Kiro and never reads the token. In Anthropic
 // direct mode it forwards the request instead, as /v1/messages does.
 //
 // The estimate is not taken from the translated request, as usage.input_tokens
@@ -131,10 +131,8 @@ func handleCountTokens(w http.ResponseWriter, r *http.Request, lg *logger.Logger
 	// called only in them. The lookup only reads the store: it neither drops
 	// nor reorders entries.
 	full, _ := withRecoveredTurns(AnthropicRequest{Messages: req.Messages, Metadata: req.Metadata})
-	size := len(body) + addedMessageBytes(req.Messages, full.Messages)
-	if cfg.Advanced.ToolSearch {
-		size -= deferredToolBytes(req.Tools, full.Messages)
-	}
+	size := len(body) + addedMessageBytes(req.Messages, full.Messages) -
+		unsentToolBytes(req.Tools, full.Messages, cfg.Advanced.ToolSearch)
 	answer, err := json.Marshal(map[string]int{"input_tokens": estimatedInputTokens(size)})
 	if err != nil {
 		reject(http.StatusInternalServerError, "api_error", fmt.Sprintf("Failed to encode the count: %v", err))

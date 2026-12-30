@@ -44,6 +44,7 @@ import (
 	creditshist "github.com/sgeraldes/claude2kiro/internal/credits"
 	webdash "github.com/sgeraldes/claude2kiro/internal/dashboard"
 	"github.com/sgeraldes/claude2kiro/internal/debug"
+	"github.com/sgeraldes/claude2kiro/internal/desktopcfg"
 	"github.com/sgeraldes/claude2kiro/internal/diagnostics"
 	"github.com/sgeraldes/claude2kiro/internal/kiroide"
 	"github.com/sgeraldes/claude2kiro/internal/logtext"
@@ -144,10 +145,16 @@ type RefreshResponse struct {
 
 // AnthropicTool represents the Anthropic API tool structure
 type AnthropicTool struct {
-	Name         string         `json:"name"`
-	Description  string         `json:"description"`
-	InputSchema  map[string]any `json:"input_schema"`
-	CacheControl map[string]any `json:"cache_control,omitempty"`
+	// Type is empty or "custom" for a tool the client defines. The tools
+	// Anthropic defines have a versioned one (server_tools.go).
+	Type        string `json:"type,omitempty"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	// AllowedDomains and BlockedDomains limit the web_search server tool.
+	AllowedDomains []string       `json:"allowed_domains,omitempty"`
+	BlockedDomains []string       `json:"blocked_domains,omitempty"`
+	InputSchema    map[string]any `json:"input_schema"`
+	CacheControl   map[string]any `json:"cache_control,omitempty"`
 	// DeferLoading marks a tool the client has not loaded yet (tool_search.go).
 	DeferLoading bool `json:"defer_loading,omitempty"`
 }
@@ -212,7 +219,7 @@ type AnthropicRequest struct {
 	Model        string                    `json:"model"`
 	MaxTokens    int                       `json:"max_tokens"`
 	Messages     []AnthropicRequestMessage `json:"messages"`
-	System       []AnthropicSystemMessage  `json:"system,omitempty"`
+	System       AnthropicSystem           `json:"system,omitempty"`
 	Tools        []AnthropicTool           `json:"tools,omitempty"`
 	Stream       bool                      `json:"stream"`
 	Temperature  *float64                  `json:"temperature,omitempty"`
@@ -255,7 +262,29 @@ type AnthropicRequestMessage struct {
 
 type AnthropicSystemMessage struct {
 	Type string `json:"type"`
-	Text string `json:"text"` // Can be string or []ContentBlock
+	Text string `json:"text"`
+}
+
+// AnthropicSystem is a request's system prompt. The API takes it as a list of
+// text blocks or as a string, which is the same as a list with one block.
+type AnthropicSystem []AnthropicSystemMessage
+
+func (s *AnthropicSystem) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		*s = nil
+		// An empty string, or null, is no system prompt.
+		if text != "" {
+			*s = AnthropicSystem{{Type: "text", Text: text}}
+		}
+		return nil
+	}
+	var blocks []AnthropicSystemMessage
+	if err := json.Unmarshal(data, &blocks); err != nil {
+		return fmt.Errorf("system must be a string or a list of text blocks: %w", err)
+	}
+	*s = blocks
+	return nil
 }
 
 // AnthropicThinking captures Claude Code's optional thinking block. Kiro CLI
@@ -4293,7 +4322,7 @@ func buildServerMux(lg *logger.Logger) http.Handler {
 		var anthropicReq AnthropicRequest
 		if err := jsonStr.Unmarshal(body, &anthropicReq); err != nil {
 			lg.LogError(fmt.Sprintf("Failed to parse request body: %v", err))
-			http.Error(w, fmt.Sprintf("Failed to parse request body: %v", err), http.StatusBadRequest)
+			writeNonStreamError(w, lg, http.StatusBadRequest, "invalid_request_error", fmt.Sprintf("Failed to parse request body: %v", err))
 			return
 		}
 
@@ -4309,11 +4338,11 @@ func buildServerMux(lg *logger.Logger) http.Handler {
 
 		// Basic validation
 		if anthropicReq.Model == "" {
-			http.Error(w, `{"message":"Missing required field: model"}`, http.StatusBadRequest)
+			writeNonStreamError(w, lg, http.StatusBadRequest, "invalid_request_error", "Missing required field: model")
 			return
 		}
 		if len(anthropicReq.Messages) == 0 {
-			http.Error(w, `{"message":"Missing required field: messages"}`, http.StatusBadRequest)
+			writeNonStreamError(w, lg, http.StatusBadRequest, "invalid_request_error", "Missing required field: messages")
 			return
 		}
 
@@ -4408,6 +4437,27 @@ func buildServerMux(lg *logger.Logger) http.Handler {
 			status := writeModelUnavailable(w, modelUnavailableMessage(anthropicReq.Model, kiroModel))
 			lg.LogResponse(status, r.URL.Path, time.Since(startTime), "", sessionID, fullUUID, reqResult.RequestID, reqResult.SeqNum)
 			return
+		}
+
+		// Server tools never reach Kiro (server_tools.go). Without a client tool
+		// the request is for the server tool, so it is refused; with one, it is
+		// served without it.
+		clientTools, unsupported := splitServerTools(anthropicReq.Tools)
+		if len(unsupported) > 0 {
+			message := serverToolsUnavailableMessage(unsupported)
+			if len(clientTools) == 0 && slices.Equal(unsupported, []string{webSearchKind}) {
+				status, text := serveWebSearch(w, r, lg, anthropicReq)
+				lg.LogResponse(status, r.URL.Path, time.Since(startTime), text, sessionID, fullUUID, reqResult.RequestID, reqResult.SeqNum)
+				return
+			}
+			if len(clientTools) == 0 {
+				lg.LogError(message)
+				status := writeNonStreamError(w, lg, http.StatusBadRequest, "invalid_request_error", message)
+				lg.LogResponse(status, r.URL.Path, time.Since(startTime), message, sessionID, fullUUID, reqResult.RequestID, reqResult.SeqNum)
+				return
+			}
+			lg.LogInfo("Server tools dropped from the request: " + strings.Join(unsupported, ", "))
+			anthropicReq.Tools = clientTools
 		}
 
 		// Comparison mode: shared timestamp for correlated saves
@@ -6028,11 +6078,6 @@ func ensureClaudeDesktopInstalled() (bool, error) {
 	return false, fmt.Errorf("could not install automatically — install Claude Desktop from https://claude.ai/download, then re-run 'claude2kiro desktop'")
 }
 
-// desktopGatewayConfigID is the stable configLibrary entry id claude2kiro
-// writes into Claude Desktop. Fixed so re-runs update in place and cleanup
-// (`claude2kiro disable`) can identify what we wrote.
-const desktopGatewayConfigID = "c14211b2-08e2-4c99-9c7b-e3d5e2b442fa"
-
 // desktopGatewayDummyAPIKey is a placeholder credential written into Desktop's
 // gateway config to satisfy its custom3p validator. The local proxy performs no
 // auth on incoming requests, so the value is never checked — it only needs to be
@@ -6045,50 +6090,33 @@ const desktopGatewayDummyAPIKey = exportProxyAPIKey
 // so callers must (re)start Desktop afterwards. A managed config that isn't
 // ours is left untouched.
 func ensureDesktopGatewayConfig(baseURL string) error {
-	localAppData := os.Getenv("LOCALAPPDATA")
-	if localAppData == "" {
-		homeDir, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		localAppData = filepath.Join(homeDir, "AppData", "Local")
+	localAppData, err := desktopLocalAppData()
+	if err != nil {
+		return err
 	}
 	dir := filepath.Join(localAppData, "Claude-3p", "configLibrary")
 	metaPath := filepath.Join(dir, "_meta.json")
+	entryPath := filepath.Join(dir, desktopcfg.GatewayID+".json")
 
-	if data, err := os.ReadFile(metaPath); err == nil {
-		var meta map[string]any
-		if err := json.Unmarshal(data, &meta); err != nil {
-			// Fail closed: an unreadable managed config might be someone
-			// else's — overwriting it is not ours to do.
-			return fmt.Errorf("existing Desktop managed config %s can't be parsed (%v) — not overwriting", metaPath, err)
-		}
-		if applied, _ := meta["appliedId"].(string); applied != "" && applied != desktopGatewayConfigID {
-			// Error (not warning): launching Desktop anyway would silently
-			// route traffic somewhere other than the local proxy.
-			return fmt.Errorf("Claude Desktop already has a different managed config applied (%s) — leaving it untouched", applied)
-		}
+	// Both files are read before either is written, so one that can't be
+	// parsed leaves the configuration as it was.
+	meta, err := desktopcfg.ReadObject(metaPath)
+	if err != nil {
+		return err
 	}
-
+	if applied, _ := meta["appliedId"].(string); applied != "" && applied != desktopcfg.GatewayID {
+		// Error (not warning): launching Desktop anyway would silently
+		// route traffic somewhere other than the local proxy.
+		return fmt.Errorf("Claude Desktop already has a different managed config applied (%s) — leaving it untouched", applied)
+	}
+	entry, err := desktopcfg.ReadObject(entryPath)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	writeJSON := func(path string, v map[string]any) error {
-		data, err := json.MarshalIndent(v, "", "  ")
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(path, data, 0644)
-	}
-	if err := writeJSON(metaPath, map[string]any{
-		"appliedId": desktopGatewayConfigID,
-		"entries": []any{map[string]any{
-			"id":   desktopGatewayConfigID,
-			"name": "Claude2Kiro (local proxy)",
-		}},
-	}); err != nil {
-		return err
-	}
+
 	// A newer Claude Desktop build tightened its custom3p validator: a "gateway"
 	// provider must declare a credential, even one the local proxy ignores.
 	// Without it, Desktop rejects the whole config ("no credential configured
@@ -6098,12 +6126,31 @@ func ensureDesktopGatewayConfig(baseURL string) error {
 	// schema: kind "static" → apiKey flatKey:"inferenceGatewayApiKey"); an
 	// unrecognized field like inferenceApiKey is silently ignored, leaving the
 	// gateway credential-less and the config rejected.
-	if err := writeJSON(filepath.Join(dir, desktopGatewayConfigID+".json"), map[string]any{
-		"inferenceProvider":       "gateway",
-		"inferenceGatewayBaseUrl": baseURL,
-		"inferenceCredentialKind": "static",
-		"inferenceGatewayApiKey":  desktopGatewayDummyAPIKey,
-	}); err != nil {
+	for key, value := range desktopcfg.FeatureDefaults {
+		if entry[key] == nil {
+			entry[key] = value
+		}
+	}
+	entry["inferenceProvider"] = "gateway"
+	entry["inferenceGatewayBaseUrl"] = baseURL
+	entry["inferenceCredentialKind"] = "static"
+	entry["inferenceGatewayApiKey"] = desktopGatewayDummyAPIKey
+	if err := desktopcfg.WriteObject(entryPath, entry); err != nil {
+		return err
+	}
+
+	// The entry is listed after it exists. Other entries stay.
+	entries, _ := meta["entries"].([]any)
+	listed := slices.ContainsFunc(entries, func(e any) bool {
+		m, _ := e.(map[string]any)
+		return m["id"] == desktopcfg.GatewayID
+	})
+	if !listed {
+		entries = append(entries, map[string]any{"id": desktopcfg.GatewayID, "name": "Claude2Kiro (local proxy)"})
+	}
+	meta["appliedId"] = desktopcfg.GatewayID
+	meta["entries"] = entries
+	if err := desktopcfg.WriteObject(metaPath, meta); err != nil {
 		return err
 	}
 
@@ -6124,28 +6171,17 @@ func ensureDesktopGatewayConfig(baseURL string) error {
 // (mode undefined ≠ "1p" passes the gate), so only rewrite an existing one.
 func ensureDesktopDeploymentMode(profileDir string) error {
 	path := filepath.Join(profileDir, "claude_desktop_config.json")
-	data, err := os.ReadFile(path)
+	// A missing file reads as empty: its mode already passes the gate.
+	cfg, err := desktopcfg.ReadObject(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil // fresh profile: absent mode already passes the gate
-		}
 		return err
-	}
-	var cfg map[string]any
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		// Fail closed: don't rewrite a file we can't faithfully preserve.
-		return fmt.Errorf("existing %s can't be parsed (%v) — not rewriting; remove or fix its deploymentMode manually", path, err)
 	}
 	if mode, _ := cfg["deploymentMode"].(string); mode != "1p" {
 		return nil // not parked; nothing to do
 	}
 	cfg["deploymentMode"] = "3p"
-	out, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
 	fmt.Println("Claude Desktop's 3p profile was parked in consumer mode (deploymentMode \"1p\") — re-enabling gateway mode.")
-	return os.WriteFile(path, out, 0644)
+	return desktopcfg.WriteObject(path, cfg)
 }
 
 // launchDesktop ensures Claude Desktop is installed, the proxy is up, and the
@@ -6238,6 +6274,19 @@ func launchDesktop() {
 			fmt.Println("Leaving the running instance as-is. Nothing launched.")
 			return
 		}
+	}
+
+	// 3b. Desktop is closed now, so the file it keeps its MCP servers in can be
+	// written.
+	localAppData, err := desktopLocalAppData()
+	added := 0
+	if err == nil {
+		added, err = copyDesktopMCPServers(localAppData)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Could not copy the MCP servers to the gateway profile: %v\n", err)
+	} else if added > 0 {
+		fmt.Printf("Added %d MCP server(s) of your claude.ai profile to the gateway profile.\n", added)
 	}
 
 	// 4. Launch the Claude Desktop Store app via its AppUserModelId.

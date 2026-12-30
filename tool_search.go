@@ -31,16 +31,20 @@ func notLoaded(tool AnthropicTool, loaded map[string]bool) bool {
 	return tool.DeferLoading && !loaded[tool.Name]
 }
 
-// deferredToolBytes is how many bytes of a request's JSON are the tools that
-// withoutDeferredTools would leave out, each with its comma.
-func deferredToolBytes(tools []json.RawMessage, messages []AnthropicRequestMessage) int {
+// unsentToolBytes is how many bytes of a request's JSON are the tools Kiro does
+// not receive, each with its comma: the server tools and, with toolSearch on,
+// those withoutDeferredTools would leave out.
+func unsentToolBytes(tools []json.RawMessage, messages []AnthropicRequestMessage, toolSearch bool) int {
 	loaded := loadedToolNames(messages)
 	bytes := 0
 	for _, raw := range tools {
 		var tool AnthropicTool
 		// A tool that does not decode is counted: it only makes the estimate
 		// higher.
-		if err := json.Unmarshal(raw, &tool); err == nil && notLoaded(tool, loaded) {
+		if err := json.Unmarshal(raw, &tool); err != nil {
+			continue
+		}
+		if _, server := serverToolKind(tool); server || toolSearch && notLoaded(tool, loaded) {
 			bytes += len(raw) + 1
 		}
 	}
