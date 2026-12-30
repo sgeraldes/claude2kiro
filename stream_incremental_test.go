@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -123,13 +124,21 @@ func TestStreamSendsPingsWhileTheBackendIsSilent(t *testing.T) {
 	withKeepaliveInterval(t, 20*time.Millisecond)
 
 	rec := newLiveRecorder()
-	handleStreamRequestWithLogger(rec, testRequest(), logger.NewLogger(50), "sess", "req", nil)
+	lg := logger.NewLogger(50)
+	handleStreamRequestWithLogger(rec, testRequest(), lg, "sess", "req", nil)
 
 	body := rec.String()
 	firstPing := strings.Index(body, "event: ping\n")
 	content := strings.Index(body, "LATE")
 	if firstPing < 0 || content < 0 || firstPing > content {
 		t.Fatalf("want a ping before the late content; body:\n%s", body)
+	}
+	timing := streamTimingLine(t, lg)
+	if got, want := timingField(t, timing, "keepalive_pings"), strconv.Itoa(strings.Count(body, "event: ping\n")-1); got != want {
+		t.Errorf("logged keepalive pings = %s, want %s (one additional ping follows message_start)", got, want)
+	}
+	if got := timingField(t, timing, "last_keepalive_ping"); got == "-" {
+		t.Error("missing last successful keepalive ping timestamp")
 	}
 	// Every frame is whole: an event line is always followed by its data line.
 	for _, frame := range strings.Split(strings.TrimSuffix(body, "\n\n"), "\n\n") {

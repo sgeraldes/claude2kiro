@@ -210,6 +210,10 @@ func TestStreamCutBeforeContentIsResentUnchanged(t *testing.T) {
 	if bodies[0] != bodies[1] {
 		t.Fatal("path 1 must resend the same request")
 	}
+	timing := streamTimingLine(t, lg)
+	if !strings.Contains(timing, "1{recovery=0") || !strings.Contains(timing, "2{recovery=1") || strings.Count(body, "event: message_start") != 1 {
+		t.Fatalf("want first dispatch and recovery under one message_start: %s\n%s", timing, body)
+	}
 	assertStreamEndedCleanly(t, body, "end_turn")
 	if !strings.Contains(body, "The file is written.") {
 		t.Fatalf("the client must get the resend's answer; body:\n%s", body)

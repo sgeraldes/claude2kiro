@@ -49,6 +49,8 @@ type keepaliveWriter struct {
 	flushed      bool // a flush succeeded, so the status left the buffers
 	ended        bool // writeError took the response; nothing more may be written
 	lastWrite    time.Time
+	pingCount    int       // successful timer pings
+	lastPing     time.Time // last successful timer ping flush
 
 	done     chan struct{}
 	stopOnce sync.Once
@@ -138,10 +140,12 @@ func (k *keepaliveWriter) commit(status int) {
 	}
 }
 
-func (k *keepaliveWriter) Flush() {
+func (k *keepaliveWriter) Flush() { k.flush() }
+
+func (k *keepaliveWriter) flush() bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.flushLocked()
+	return k.flushLocked()
 }
 
 // writeLocked writes p under the write deadline. Callers hold mu.
@@ -160,17 +164,18 @@ func (k *keepaliveWriter) writeLocked(p []byte) (int, error) {
 }
 
 // flushLocked flushes under the write deadline. Callers hold mu.
-func (k *keepaliveWriter) flushLocked() {
+func (k *keepaliveWriter) flushLocked() bool {
 	if k.gone || !k.setDeadline(time.Now().Add(k.writeTimeout)) {
-		return
+		return false
 	}
 	if err := k.rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		k.markGone()
-		return
+		return false
 	}
 	k.commit(http.StatusOK) // a flush sends the headers
 	k.flushed = true
 	k.setDeadline(time.Time{})
+	return true
 }
 
 // setDeadline sets (or, with the zero time, clears) the write deadline and
@@ -237,7 +242,8 @@ func (k *keepaliveWriter) pingIfSilent(interval time.Duration) {
 	k.lastWrite = time.Now()
 	// A failed write marks the client gone (writeLocked); the handler learns
 	// that through onGone, so there is nothing to do with the error here.
-	if _, err := k.writeLocked([]byte(sseKeepalivePing)); err == nil {
-		k.flushLocked()
+	if _, err := k.writeLocked([]byte(sseKeepalivePing)); err == nil && k.flushLocked() {
+		k.pingCount++
+		k.lastPing = time.Now()
 	}
 }

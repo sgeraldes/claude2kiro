@@ -274,7 +274,12 @@ func TestStreamStatusWhenTheClientLeavesFirst(t *testing.T) {
 	defer cancel()
 	go func() { <-arrived; cancel() }()
 
-	_, status := handleStreamRequestCtx(ctx, newLiveRecorder(), testRequest(), logger.NewLogger(50), "sess", "req", nil)
+	lg := logger.NewLogger(50)
+	_, status := handleStreamRequestCtx(ctx, newLiveRecorder(), testRequest(), lg, "sess", "req", nil)
+	timing := streamTimingLine(t, lg)
+	if timingField(t, timing, "outcome") != "cancelled" || timingField(t, timing, "client_message_start") != "-" {
+		t.Errorf("unexpected timing for cancelled stream: %s", timing)
+	}
 	if status != statusClientClosedRequest {
 		t.Errorf("status = %d, want %d", status, statusClientClosedRequest)
 	}

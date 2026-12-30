@@ -122,7 +122,8 @@ Every model Kiro exposes works regardless of what the dialog shows:
 - **as default**: set `"model": "claude-opus-4-8"` in `~/.claude/settings.json`
 
 Run `claude2kiro models` (CLI) or `/kiro-proxy:models` (inside Claude Code) to
-see the live list with credit multipliers.
+see the live list with credit multipliers. `claude2kiro models --json` prints the
+same list as JSON.
 
 Being logged into claude.ai when you **launch** `claude2kiro run` is fine: with
 the proxy environment set, requests go through the proxy and are served by
@@ -216,6 +217,21 @@ desktop extensions and adding plugin marketplaces and plugins
 `userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`). To turn one off,
 set it to `false` in the entry. A configuration file that is not valid JSON is
 left as it is and the command stops.
+
+The entry points Desktop at `http://localhost:<port>/desktop` and lists every model
+of your Kiro account in `inferenceModels`, labelled with its name and Kiro id, with
+`modelDiscoveryEnabled` on. Under `/desktop` the proxy serves `GET /v1/models` with
+those models and accepts `/v1/messages` and `/v1/messages/count_tokens`. Desktop only
+accepts model ids it recognizes, so a model whose id does not start with `claude-`
+gets a stable alias (`claude-kiro-<hash>`), and the proxy sends the real Kiro id
+upstream. The system prompt line that names the model is rewritten to the real
+model name and Kiro id, so the model answers truthfully about itself. The list is
+read from the running proxy when you run `claude2kiro desktop`; run it again after
+Kiro adds models. When Kiro's model list cannot be fetched, `/desktop/v1/models`
+lists the curated static models, as `/v1/models` does. When the proxy already
+running on the port is an older version without `/desktop`, the command says so,
+points Desktop at the plain routes and still launches it; restart the proxy on the
+current version and run `claude2kiro desktop` again to get the full model list.
 
 `claude2kiro disable` removes only its own entry. If the entry holds settings you
 added, it is saved as `<id>.removed.json` next to it. The copied MCP servers stay
